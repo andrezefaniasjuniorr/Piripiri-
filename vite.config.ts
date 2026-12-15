@@ -20,6 +20,7 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'og-cover.jpg',
           'push-sw.js',
         ],
         manifest: {
@@ -27,7 +28,7 @@ export default defineConfig(() => {
           name: 'Piri Piri Chicken Tofo',
           short_name: 'Piri Piri Tofo',
           description:
-            'Piri Piri Chicken Tofo — Praia do Tofo, Inhambane. Pedidos online / Online ordering.',
+            'Frango na brasa piri-piri frente ao mar na Praia do Tofo, Inhambane. Sabores da praia e pedidos online.',
           start_url: '/',
           scope: '/',
           display: 'standalone',
