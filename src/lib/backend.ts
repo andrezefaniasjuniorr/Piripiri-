@@ -15,6 +15,7 @@ import {
   addDoc,
   updateDoc,
   getDoc,
+  getDocs,
   runTransaction,
   onSnapshot,
   query,
@@ -47,6 +48,22 @@ export const firebaseConfig = {
 };
 
 export const DONO_EMAIL = 'donoadmin@gmail.com';
+
+const TEAM_ROLE_BY_EMAIL: Record<string, 'dono' | 'balcao' | 'cozinha'> = {
+  'donoadmin@gmail.com': 'dono',
+  'balcao12@gmail.com': 'balcao',
+  'cozinha12@gmail.com': 'cozinha',
+};
+
+const TEAM_NAME_BY_ROLE: Record<'dono' | 'balcao' | 'cozinha', string> = {
+  dono: 'Dono',
+  balcao: 'Balcão',
+  cozinha: 'Cozinha',
+};
+
+export function getAuthorizedTeamRole(emailRaw: string): 'dono' | 'balcao' | 'cozinha' | null {
+  return TEAM_ROLE_BY_EMAIL[emailRaw.trim().toLowerCase()] || null;
+}
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const secondaryApp =
@@ -154,31 +171,96 @@ export async function loginCustomer(phone: string, password: string): Promise<Us
   return profile;
 }
 
+export async function registerTeamAccount(
+  emailRaw: string,
+  password: string
+): Promise<UserProfile> {
+  const email = emailRaw.trim().toLowerCase();
+  const role = getAuthorizedTeamRole(email);
+  if (!role) {
+    throw new Error('Email inválido');
+  }
+
+  const cred = await createUserWithEmailAndPassword(auth, email, password);
+  const profile: UserProfile = {
+    uid: cred.user.uid,
+    name: TEAM_NAME_BY_ROLE[role],
+    phone: '',
+    email,
+    role,
+    active: true,
+    createdAt: Date.now(),
+  };
+  await setDoc(doc(db, 'users', cred.user.uid), profile);
+  return profile;
+}
+
 export async function loginStaffOrOwner(emailRaw: string, password: string): Promise<UserProfile> {
   const email = emailRaw.trim().toLowerCase();
-  const cred = await signInWithEmailAndPassword(auth, email, password);
+  const mappedRole = getAuthorizedTeamRole(email);
+
+  let cred;
+  try {
+    cred = await signInWithEmailAndPassword(auth, email, password);
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/user-not-found') {
+      throw new Error('Conta não encontrada, cria conta primeiro');
+    }
+    if (code === 'auth/wrong-password') {
+      throw new Error('Senha errada');
+    }
+    if (code === 'auth/invalid-credential') {
+      try {
+        const q = query(collection(db, 'users'), where('email', '==', email), limit(1));
+        const existing = await getDocs(q);
+        if (existing.empty) {
+          throw new Error('Conta não encontrada, cria conta primeiro');
+        }
+        throw new Error('Senha errada');
+      } catch (innerErr: unknown) {
+        if ((innerErr as Error).message === 'Conta não encontrada, cria conta primeiro' ||
+            (innerErr as Error).message === 'Senha errada') {
+          throw innerErr;
+        }
+        throw new Error('Conta não encontrada ou senha errada');
+      }
+    }
+    throw err;
+  }
+
   const snap = await getDoc(doc(db, 'users', cred.user.uid));
 
-  if (email === DONO_EMAIL) {
+  if (mappedRole) {
     if (!snap.exists()) {
-      const ownerProfile: UserProfile = {
+      const profile: UserProfile = {
         uid: cred.user.uid,
-        name: 'Dono',
+        name: TEAM_NAME_BY_ROLE[mappedRole],
         phone: '',
-        email: DONO_EMAIL,
-        role: 'dono',
+        email,
+        role: mappedRole,
         active: true,
         createdAt: Date.now(),
       };
-      await setDoc(doc(db, 'users', cred.user.uid), ownerProfile);
-      return ownerProfile;
+      await setDoc(doc(db, 'users', cred.user.uid), profile);
+      return profile;
     }
-    return snap.data() as UserProfile;
+    const existing = snap.data() as UserProfile;
+    if (!existing.active) {
+      await signOut(auth);
+      throw new Error('Conta bloqueada pelo Dono');
+    }
+    if (existing.role !== mappedRole) {
+      const fixed = { ...existing, role: mappedRole };
+      await setDoc(doc(db, 'users', cred.user.uid), fixed, { merge: true });
+      return fixed;
+    }
+    return existing;
   }
 
   if (!snap.exists()) {
     await signOut(auth);
-    throw new Error('Conta sem acesso');
+    throw new Error('Conta não encontrada, cria conta primeiro');
   }
   const profile = snap.data() as UserProfile;
   if (!profile.active) {
@@ -186,21 +268,6 @@ export async function loginStaffOrOwner(emailRaw: string, password: string): Pro
     throw new Error('Conta bloqueada pelo Dono');
   }
   return profile;
-}
-
-export async function activateOwnerAccount(password: string): Promise<UserProfile> {
-  const cred = await createUserWithEmailAndPassword(auth, DONO_EMAIL, password);
-  const ownerProfile: UserProfile = {
-    uid: cred.user.uid,
-    name: 'Dono',
-    phone: '',
-    email: DONO_EMAIL,
-    role: 'dono',
-    active: true,
-    createdAt: Date.now(),
-  };
-  await setDoc(doc(db, 'users', cred.user.uid), ownerProfile);
-  return ownerProfile;
 }
 
 export async function createStaffAccount(

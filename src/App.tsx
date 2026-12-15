@@ -5,7 +5,7 @@ import {
   db,
   DEFAULT_SETTINGS,
   doc,
-  DONO_EMAIL,
+  getAuthorizedTeamRole,
   getDoc,
   onAuthStateChanged,
   onSnapshot,
@@ -26,6 +26,13 @@ const KitchenView = lazy(() =>
 const OwnerView = lazy(() =>
   import('./components/OwnerView').then((m) => ({ default: m.OwnerView }))
 );
+
+const ROLE_ROUTE_PATH: Record<UserProfile['role'], string> = {
+  dono: '/dono',
+  balcao: '/balcao',
+  cozinha: '/cozinha',
+  cliente: '/',
+};
 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
@@ -72,6 +79,20 @@ export default function App() {
     };
   }, []);
 
+  // Enforce strict role isolation on URL path (e.g. Balcao cannot open /dono)
+  useEffect(() => {
+    if (!authReady) return;
+    const enforcePath = () => {
+      const targetPath = currentUser ? ROLE_ROUTE_PATH[currentUser.role] : '/';
+      if (window.location.pathname !== targetPath) {
+        window.history.replaceState(null, '', targetPath);
+      }
+    };
+    enforcePath();
+    window.addEventListener('popstate', enforcePath);
+    return () => window.removeEventListener('popstate', enforcePath);
+  }, [authReady, currentUser]);
+
   // Auth listener & user role resolution
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
@@ -84,22 +105,30 @@ export default function App() {
       try {
         const userRef = doc(db, 'users', fbUser.uid);
         const snap = await getDoc(userRef);
+        const mappedRole = fbUser.email ? getAuthorizedTeamRole(fbUser.email) : null;
 
-        if (fbUser.email?.toLowerCase() === DONO_EMAIL) {
+        if (mappedRole) {
           if (snap.exists()) {
-            setCurrentUser(snap.data() as UserProfile);
+            const existing = snap.data() as UserProfile;
+            if (!existing.active) {
+              await signOut(auth);
+              setCurrentUser(null);
+            } else {
+              setCurrentUser({ ...existing, role: mappedRole });
+            }
           } else {
-            const ownerProfile: UserProfile = {
+            const nameByRole = { dono: 'Dono', balcao: 'Balcão', cozinha: 'Cozinha' };
+            const teamProfile: UserProfile = {
               uid: fbUser.uid,
-              name: 'Dono',
+              name: nameByRole[mappedRole],
               phone: '',
-              email: DONO_EMAIL,
-              role: 'dono',
+              email: fbUser.email!.toLowerCase(),
+              role: mappedRole,
               active: true,
               createdAt: Date.now(),
             };
-            await setDoc(userRef, ownerProfile);
-            setCurrentUser(ownerProfile);
+            await setDoc(userRef, teamProfile);
+            setCurrentUser(teamProfile);
           }
         } else if (snap.exists()) {
           const profile = snap.data() as UserProfile;
