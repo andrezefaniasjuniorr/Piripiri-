@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   auth,
   collection,
@@ -15,10 +15,17 @@ import {
 import { Category, Product, RestaurantSettings, UserProfile } from './types';
 import { AuthView } from './components/AuthView';
 import { CustomerView } from './components/CustomerView';
-import { CounterView } from './components/CounterView';
-import { KitchenView } from './components/KitchenView';
-import { OwnerView } from './components/OwnerView';
 import { Flame } from 'lucide-react';
+
+const CounterView = lazy(() =>
+  import('./components/CounterView').then((m) => ({ default: m.CounterView }))
+);
+const KitchenView = lazy(() =>
+  import('./components/KitchenView').then((m) => ({ default: m.KitchenView }))
+);
+const OwnerView = lazy(() =>
+  import('./components/OwnerView').then((m) => ({ default: m.OwnerView }))
+);
 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
@@ -144,38 +151,50 @@ export default function App() {
     );
   }
 
+  const loadingFallback = (
+    <div className="min-h-screen bg-[#08080A] flex flex-col items-center justify-center gap-3 text-white/60">
+      <Flame className="w-8 h-8 text-[#FF5500] animate-pulse" />
+    </div>
+  );
+
   // Role-based routing
   if (currentUser?.role === 'dono') {
     return (
-      <OwnerView
-        settings={settings}
-        categories={categories}
-        products={products}
-        currentUser={currentUser}
-        onLogout={handleLogout}
-      />
+      <Suspense fallback={loadingFallback}>
+        <OwnerView
+          settings={settings}
+          categories={categories}
+          products={products}
+          currentUser={currentUser}
+          onLogout={handleLogout}
+        />
+      </Suspense>
     );
   }
 
   if (currentUser?.role === 'balcao') {
     return (
-      <CounterView
-        settings={settings}
-        categories={categories}
-        products={products}
-        currentUser={currentUser}
-        onLogout={handleLogout}
-      />
+      <Suspense fallback={loadingFallback}>
+        <CounterView
+          settings={settings}
+          categories={categories}
+          products={products}
+          currentUser={currentUser}
+          onLogout={handleLogout}
+        />
+      </Suspense>
     );
   }
 
   if (currentUser?.role === 'cozinha') {
     return (
-      <KitchenView
-        settings={settings}
-        currentUser={currentUser}
-        onLogout={handleLogout}
-      />
+      <Suspense fallback={loadingFallback}>
+        <KitchenView
+          settings={settings}
+          currentUser={currentUser}
+          onLogout={handleLogout}
+        />
+      </Suspense>
     );
   }
 
