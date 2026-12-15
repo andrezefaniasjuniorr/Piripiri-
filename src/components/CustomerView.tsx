@@ -19,6 +19,9 @@ import {
   Timer,
   UtensilsCrossed,
   Flame,
+  Coffee,
+  Layers,
+  AlertTriangle,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -34,12 +37,29 @@ import {
   formatTime,
 } from '../lib/backend';
 import {
-  Category,
+  getCutLabel,
+  getFoodSlotLabel,
+  getStatusLabel,
+  LangSwitchButton,
+  useLang,
+} from '../lib/i18n';
+import {
+  getFoodSlotOrder,
+  getProductSection,
+  getReservedChickenInCart,
+  isComboAvailable,
+  isCutAvailable,
+  isFoodSlotAvailable,
+} from '../lib/chickenRules';
+import {
+  ChickenCut,
+  ChickenStock,
   Order,
   OrderItem,
   OrderType,
   PaymentMethod,
   Product,
+  ProductSection,
   RestaurantSettings,
   UserProfile,
 } from '../types';
@@ -48,26 +68,40 @@ import { ChatDrawer } from './ChatDrawer';
 
 interface CustomerViewProps {
   settings: RestaurantSettings;
-  categories: Category[];
+  chickenStock: ChickenStock;
   products: Product[];
   currentUser: UserProfile | null;
   onRequireAuth: (mode?: 'cliente' | 'equipa') => void;
   onLogout: () => void;
 }
 
+function getCartKey(productId: string, cut?: ChickenCut): string {
+  return cut ? `${productId}__${cut}` : productId;
+}
+
 export function CustomerView({
   settings,
-  categories,
+  chickenStock,
   products,
   currentUser,
   onRequireAuth,
   onLogout,
 }: CustomerViewProps) {
+  const { t } = useLang();
   const [tab, setTab] = useState<'menu' | 'pedidos'>('menu');
-  const [selectedCat, setSelectedCat] = useState<string>('all');
+  const [selectedSection, setSelectedSection] = useState<ProductSection>('comida');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
-  const [cart, setCart] = useState<Record<string, number>>({});
+
+  // Selected cut per food card (1_peca defaults 'peito', meio defaults 'misto')
+  const [selectedCutByProd, setSelectedCutByProd] = useState<Record<string, ChickenCut>>({});
+  const [cutWarning, setCutWarning] = useState<{
+    productId: string;
+    message: string;
+    suggestMixed?: boolean;
+  } | null>(null);
+
+  const [cart, setCart] = useState<Record<string, OrderItem>>({});
   const [cartOpen, setCartOpen] = useState(false);
   const [flyPulse, setFlyPulse] = useState(false);
 
@@ -85,13 +119,11 @@ export function CustomerView({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(Date.now());
 
-  // Tick every second for 5-min payment countdown
   useEffect(() => {
     const id = setInterval(() => setNowTick(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
 
-  // Available digital payment methods configured by Dono
   const availablePayments = useMemo(() => {
     const list: Array<{ method: PaymentMethod; number: string; name: string }> = [];
     if (settings.mpesaNumber?.trim()) {
@@ -132,7 +164,6 @@ export function CustomerView({
     }
   }, [settings.deliveryFees, selectedZoneId]);
 
-  // Listen to customer's own orders in real time
   useEffect(() => {
     if (!currentUser) {
       setOrders([]);
@@ -150,7 +181,6 @@ export function CustomerView({
     return () => unsub();
   }, [currentUser]);
 
-  // Auto-cancel unpaid orders past 5 minutes
   useEffect(() => {
     orders.forEach((order) => {
       if (
@@ -162,7 +192,7 @@ export function CustomerView({
         updateDoc(doc(db, 'orders', order.id), {
           status: 'cancelado',
           paymentStatus: 'expirado',
-          cancelReason: 'Não pago em 5 min',
+          cancelReason: '5 min',
           cancelledBy: 'Sistema',
           cancelledAt: Date.now(),
         }).catch(() => {});
@@ -170,17 +200,25 @@ export function CustomerView({
     });
   }, [orders, nowTick]);
 
-  const activeCategories = useMemo(
-    () => categories.filter((c) => c.active).sort((a, b) => a.order - b.order),
-    [categories]
+  // Active combos count determines if COMBOS tab is shown
+  const activeCombos = useMemo(
+    () => products.filter((p) => p.active && getProductSection(p) === 'combo'),
+    [products]
   );
 
+  useEffect(() => {
+    if (selectedSection === 'combo' && activeCombos.length === 0) {
+      setSelectedSection('comida');
+    }
+  }, [selectedSection, activeCombos.length]);
+
   const visibleProducts = useMemo(() => {
-    return products.filter((p) => {
+    const q = searchTerm.trim().toLowerCase();
+    const list = products.filter((p) => {
       if (!p.active) return false;
-      if (selectedCat !== 'all' && p.categoryId !== selectedCat) return false;
-      if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase();
+      const sec = getProductSection(p);
+      if (!q && sec !== selectedSection) return false;
+      if (q) {
         return (
           p.name.toLowerCase().includes(q) ||
           (p.description && p.description.toLowerCase().includes(q))
@@ -188,26 +226,15 @@ export function CustomerView({
       }
       return true;
     });
-  }, [products, selectedCat, searchTerm]);
 
-  const cartItems: OrderItem[] = useMemo(() => {
-    const items: OrderItem[] = [];
-    for (const [productId, qty] of Object.entries(cart)) {
-      if (qty <= 0) continue;
-      const p = products.find((x) => x.id === productId && x.active);
-      if (p) {
-        items.push({
-          productId: p.id,
-          name: p.name,
-          price: p.price,
-          qty: Math.min(qty, Math.max(0, p.stock)),
-          photoUrl: p.photoUrl,
-        });
-      }
+    if (selectedSection === 'comida') {
+      list.sort((a, b) => getFoodSlotOrder(a.foodSlot) - getFoodSlotOrder(b.foodSlot));
     }
-    return items;
-  }, [cart, products]);
+    return list;
+  }, [products, selectedSection, searchTerm]);
 
+  const cartItems = useMemo(() => Object.values(cart).filter((i) => i.qty > 0), [cart]);
+  const reservedChicken = useMemo(() => getReservedChickenInCart(cartItems), [cartItems]);
   const cartCount = useMemo(() => cartItems.reduce((s, i) => s + i.qty, 0), [cartItems]);
   const subtotal = useMemo(() => cartItems.reduce((s, i) => s + i.price * i.qty, 0), [cartItems]);
 
@@ -219,26 +246,151 @@ export function CustomerView({
   const deliveryFee = orderType === 'entrega' ? selectedZone?.price || 0 : 0;
   const total = subtotal + deliveryFee;
 
-  const addToCart = (product: Product) => {
-    if (product.stock <= 0) return;
-    setCart((prev) => {
-      const current = prev[product.id] || 0;
-      if (current >= product.stock) return prev;
-      return { ...prev, [product.id]: current + 1 };
-    });
+  const getDefaultCutForProduct = (p: Product): ChickenCut | undefined => {
+    if (getProductSection(p) !== 'comida') return undefined;
+    if (p.foodSlot === '1_peca') {
+      return selectedCutByProd[p.id] || (chickenStock.peitosLeft > 0 ? 'peito' : 'coxa');
+    }
+    if (p.foodSlot === 'meio') {
+      if (selectedCutByProd[p.id]) return selectedCutByProd[p.id];
+      if (chickenStock.peitosLeft >= 1 && chickenStock.coxasLeft >= 1) return 'misto';
+      if (chickenStock.peitosLeft >= 2) return '2peito';
+      return '2coxa';
+    }
+    if (p.foodSlot === 'completo') return 'completo';
+    return undefined;
+  };
+
+  const handleSelectCut = (p: Product, cut: ChickenCut) => {
+    setSelectedCutByProd((prev) => ({ ...prev, [p.id]: cut }));
+    const check = isCutAvailable(cut, chickenStock, reservedChicken);
+    if (!check.ok) {
+      if (check.reason === 'only_1_breast') {
+        setCutWarning({
+          productId: p.id,
+          message: t('only1Breast'),
+          suggestMixed: check.suggestMixed,
+        });
+      } else if (check.reason === 'only_1_thigh') {
+        setCutWarning({
+          productId: p.id,
+          message: t('only1Thigh'),
+          suggestMixed: check.suggestMixed,
+        });
+      } else {
+        setCutWarning({
+          productId: p.id,
+          message: t('soldOut'),
+          suggestMixed: false,
+        });
+      }
+    } else if (cutWarning?.productId === p.id) {
+      setCutWarning(null);
+    }
+  };
+
+  const addProductToCart = (p: Product, explicitCut?: ChickenCut) => {
+    const sec = getProductSection(p);
+    if (!p.active || p.tempSoldOut) return;
+
+    if (sec === 'comida') {
+      const cut = explicitCut || getDefaultCutForProduct(p);
+      if (!cut) return;
+      const check = isCutAvailable(cut, chickenStock, reservedChicken);
+      if (!check.ok) {
+        setCutWarning({
+          productId: p.id,
+          message:
+            check.reason === 'only_1_breast'
+              ? t('only1Breast')
+              : check.reason === 'only_1_thigh'
+                ? t('only1Thigh')
+                : t('soldOut'),
+          suggestMixed: check.suggestMixed,
+        });
+        return;
+      }
+      setCutWarning(null);
+      const key = getCartKey(p.id, cut);
+      const displayTitle = p.foodSlot
+        ? `${getFoodSlotLabel(p.foodSlot, t)} (${getCutLabel(cut, t)})`
+        : `${p.name} (${getCutLabel(cut, t)})`;
+
+      setCart((prev) => {
+        const cur = prev[key];
+        return {
+          ...prev,
+          [key]: {
+            productId: p.id,
+            name: displayTitle,
+            price: p.price,
+            qty: (cur?.qty || 0) + 1,
+            photoUrl: p.photoUrl,
+            chickenCut: cut,
+            section: 'comida',
+          },
+        };
+      });
+    } else if (sec === 'combo') {
+      if (!isComboAvailable(p, products, chickenStock)) return;
+      const key = getCartKey(p.id);
+      setCart((prev) => {
+        const cur = prev[key];
+        return {
+          ...prev,
+          [key]: {
+            productId: p.id,
+            name: p.name,
+            price: p.price,
+            qty: (cur?.qty || 0) + 1,
+            photoUrl: p.photoUrl,
+            section: 'combo',
+            comboItems: p.comboItems || [],
+          },
+        };
+      });
+    } else {
+      // Drink
+      const key = getCartKey(p.id);
+      const curQty = cart[key]?.qty || 0;
+      if (p.stock <= 0 || curQty >= p.stock) return;
+      setCart((prev) => ({
+        ...prev,
+        [key]: {
+          productId: p.id,
+          name: p.name,
+          price: p.price,
+          qty: curQty + 1,
+          photoUrl: p.photoUrl,
+          section: 'bebida',
+        },
+      }));
+    }
+
     setFlyPulse(true);
     setTimeout(() => setFlyPulse(false), 320);
   };
 
-  const updateCartQty = (productId: string, delta: number, maxStock: number) => {
+  const updateCartKeyQty = (key: string, delta: number) => {
     setCart((prev) => {
-      const next = (prev[productId] || 0) + delta;
-      if (next <= 0) {
+      const item = prev[key];
+      if (!item) return prev;
+      if (delta > 0) {
+        if (item.chickenCut) {
+          const check = isCutAvailable(item.chickenCut, chickenStock, reservedChicken);
+          if (!check.ok) return prev;
+        } else if (item.section === 'bebida') {
+          const prod = products.find((x) => x.id === item.productId);
+          if (!prod || item.qty >= prod.stock) return prev;
+        }
+      }
+      const nextQty = item.qty + delta;
+      if (nextQty <= 0) {
         const copy = { ...prev };
-        delete copy[productId];
+        delete copy[key];
         return copy;
       }
-      return { ...prev, [productId]: Math.min(next, maxStock) };
+      return { ...prev, [key]: { ...item, qty: nextQty } };
     });
   };
 
@@ -251,15 +403,15 @@ export function CustomerView({
     }
     if (cartItems.length === 0) return;
     if (orderType === 'entrega' && settings.deliveryFees.length > 0 && !selectedZone) {
-      setCheckoutError('Escolhe a zona');
+      setCheckoutError(t('chooseZone'));
       return;
     }
     if (orderType === 'entrega' && !address.trim()) {
-      setCheckoutError('Coloca o endereço');
+      setCheckoutError(t('enterAddress'));
       return;
     }
     if (!paymentMethod) {
-      setCheckoutError('Sem pagamento ativo');
+      setCheckoutError(t('noPaymentsCfg'));
       return;
     }
 
@@ -287,7 +439,7 @@ export function CustomerView({
       setCartOpen(false);
       setTab('pedidos');
     } catch (err: unknown) {
-      setCheckoutError((err as Error).message || 'Erro ao pedir');
+      setCheckoutError((err as Error).message || 'Erro');
     } finally {
       setSubmitting(false);
     }
@@ -300,11 +452,12 @@ export function CustomerView({
   };
 
   const handleReorder = (order: Order) => {
-    const nextCart: Record<string, number> = {};
+    const nextCart: Record<string, OrderItem> = {};
     order.items.forEach((item) => {
-      const p = products.find((x) => x.id === item.productId && x.active && x.stock > 0);
+      const p = products.find((x) => x.id === item.productId && x.active && !x.tempSoldOut);
       if (p) {
-        nextCart[p.id] = Math.min(item.qty, p.stock);
+        const key = getCartKey(p.id, item.chickenCut);
+        nextCart[key] = { ...item };
       }
     });
     if (Object.keys(nextCart).length > 0) {
@@ -324,10 +477,10 @@ export function CustomerView({
   ).length;
 
   const progressSteps: Array<{ key: Order['status']; label: string }> = [
-    { key: 'recebido', label: 'Recebido' },
-    { key: 'a_preparar', label: 'A Preparar' },
-    { key: 'pronto', label: 'Pronto' },
-    { key: 'a_caminho', label: 'A Caminho' },
+    { key: 'recebido', label: t('received') },
+    { key: 'a_preparar', label: t('preparing') },
+    { key: 'pronto', label: t('ready') },
+    { key: 'a_caminho', label: t('onTheWay') },
   ];
 
   const getProgressIndex = (status: Order['status']): number => {
@@ -343,19 +496,19 @@ export function CustomerView({
   return (
     <div className="min-h-screen bg-[#08080A] text-[#F5F5F0] pb-24">
       {/* Compact 3-Zone Top Bar */}
-      <header className="sticky top-0 z-30 h-14 bg-[#08080A]/90 backdrop-blur-md border-b border-white/10 px-4">
-        <div className="max-w-7xl mx-auto h-full flex items-center justify-between gap-8">
+      <header className="sticky top-0 z-30 h-14 bg-[#08080A]/90 backdrop-blur-md border-b border-white/10 px-3 sm:px-4">
+        <div className="max-w-7xl mx-auto h-full flex items-center justify-between gap-3 sm:gap-6">
           <button
             onClick={() => setTab('menu')}
-            className="text-base sm:text-lg font-display font-bold text-white whitespace-nowrap shrink-0 flex items-center gap-2.5"
+            className="text-sm sm:text-base font-display font-bold text-white whitespace-nowrap shrink-0 flex items-center gap-2"
           >
             <BrandLogo logoUrl={settings.logoUrl} name={settings.restaurantName} size="sm" />
-            <span className="truncate max-w-[150px] sm:max-w-none">
+            <span className="truncate max-w-[110px] sm:max-w-none">
               {settings.restaurantName || 'Piri Piri Chicken Tofo'}
             </span>
           </button>
 
-          <nav className="flex items-center gap-5 text-sm font-medium">
+          <nav className="flex items-center gap-4 text-xs sm:text-sm font-medium">
             <button
               onClick={() => setTab('menu')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
@@ -364,7 +517,7 @@ export function CustomerView({
                   : 'border-transparent text-white/60 hover:text-white'
               }`}
             >
-              Menu
+              {t('menu')}
             </button>
             <button
               onClick={() => {
@@ -374,13 +527,13 @@ export function CustomerView({
                   setTab('pedidos');
                 }
               }}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors flex items-center gap-1.5 ${
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors flex items-center gap-1 ${
                 tab === 'pedidos'
                   ? 'border-[#FF5500] text-white'
                   : 'border-transparent text-white/60 hover:text-white'
               }`}
             >
-              <span>Pedidos</span>
+              <span>{t('orders')}</span>
               {activeOrdersCount > 0 && (
                 <span className="font-mono-num text-xs font-bold text-[#F4C462]">
                   ({activeOrdersCount})
@@ -390,22 +543,23 @@ export function CustomerView({
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
+            <LangSwitchButton />
             {currentUser ? (
               <button
                 onClick={onLogout}
-                title="Sair"
-                className="min-h-[40px] px-3 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-white/80 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                title={t('logout')}
+                className="min-h-[38px] px-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-white/80 flex items-center gap-1 whitespace-nowrap shrink-0"
               >
                 <LogOut className="w-4 h-4 text-[#F4C462]" />
-                <span className="hidden sm:inline">Sair</span>
+                <span className="hidden sm:inline">{t('logout')}</span>
               </button>
             ) : (
               <button
                 onClick={() => onRequireAuth('cliente')}
-                className="min-h-[40px] px-4 rounded-xl bg-[#FF5500] hover:bg-[#E04B00] text-xs font-bold text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="min-h-[38px] px-3 rounded-xl bg-[#FF5500] hover:bg-[#E04B00] text-xs font-bold text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
-                <User className="w-4 h-4" />
-                Entrar
+                <User className="w-3.5 h-3.5" />
+                {t('login')}
               </button>
             )}
           </div>
@@ -415,7 +569,7 @@ export function CustomerView({
       {tab === 'menu' ? (
         <main className="max-w-7xl mx-auto">
           {/* Beach Hero Banner */}
-          <section className="relative h-52 sm:h-72 w-full overflow-hidden border-b border-white/10">
+          <section className="relative h-48 sm:h-68 w-full overflow-hidden border-b border-white/10">
             {settings.coverUrl ? (
               <img
                 src={settings.coverUrl}
@@ -465,7 +619,7 @@ export function CustomerView({
                 )}
                 <button
                   onClick={() => setSearchOpen((v) => !v)}
-                  aria-label="Pesquisar"
+                  aria-label="Search"
                   className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center transition-colors ${
                     searchOpen
                       ? 'bg-[#FF5500] border-[#FF5500] text-white'
@@ -478,7 +632,6 @@ export function CustomerView({
             </div>
           </section>
 
-          {/* Search Input Strip */}
           {searchOpen && (
             <div className="px-4 sm:px-8 pt-4">
               <div className="relative max-w-md">
@@ -488,7 +641,7 @@ export function CustomerView({
                   autoFocus
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder="Procurar prato..."
+                  placeholder={t('searchPlaceholder')}
                   className="w-full min-h-[46px] pl-10 pr-10 rounded-2xl bg-[#121318] border border-white/15 text-sm text-white placeholder:text-white/40 focus:outline-none focus:border-[#FF5500]"
                 />
                 {searchTerm && (
@@ -503,136 +656,214 @@ export function CustomerView({
             </div>
           )}
 
-          {/* Category Horizontal Bar */}
-          {activeCategories.length > 0 && (
-            <section className="px-4 sm:px-8 pt-5 pb-2">
-              <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar pb-1">
+          {/* ONLY 3 Categories: COMIDA | BEBIDA | COMBOS (only if active combo exists) */}
+          <section className="px-4 sm:px-8 pt-5 pb-2">
+            <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar pb-1">
+              <button
+                onClick={() => setSelectedSection('comida')}
+                className={`min-h-[46px] px-5 rounded-2xl text-sm font-bold flex items-center gap-2 whitespace-nowrap shrink-0 border transition-colors ${
+                  selectedSection === 'comida'
+                    ? 'bg-[#FF5500] border-[#FF5500] text-white'
+                    : 'bg-[#121318] border-white/10 text-white/75 hover:text-white'
+                }`}
+              >
+                <Flame className="w-4 h-4" />
+                {t('food')}
+              </button>
+
+              <button
+                onClick={() => setSelectedSection('bebida')}
+                className={`min-h-[46px] px-5 rounded-2xl text-sm font-bold flex items-center gap-2 whitespace-nowrap shrink-0 border transition-colors ${
+                  selectedSection === 'bebida'
+                    ? 'bg-[#0EA5E9] border-[#0EA5E9] text-white'
+                    : 'bg-[#121318] border-white/10 text-white/75 hover:text-white'
+                }`}
+              >
+                <Coffee className="w-4 h-4" />
+                {t('drinks')}
+              </button>
+
+              {activeCombos.length > 0 && (
                 <button
-                  onClick={() => setSelectedCat('all')}
-                  className={`min-h-[44px] px-4 rounded-2xl text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 border transition-colors ${
-                    selectedCat === 'all'
-                      ? 'bg-[#FF5500] border-[#FF5500] text-white'
+                  onClick={() => setSelectedSection('combo')}
+                  className={`min-h-[46px] px-5 rounded-2xl text-sm font-bold flex items-center gap-2 whitespace-nowrap shrink-0 border transition-colors ${
+                    selectedSection === 'combo'
+                      ? 'bg-[#F4C462] border-[#F4C462] text-[#08080A]'
                       : 'bg-[#121318] border-white/10 text-white/75 hover:text-white'
                   }`}
                 >
-                  <Flame className="w-4 h-4" />
-                  Tudo
+                  <Layers className="w-4 h-4" />
+                  {t('combos')}
                 </button>
+              )}
+            </div>
+          </section>
 
-                {activeCategories.map((cat) => (
-                  <button
-                    key={cat.id}
-                    onClick={() => setSelectedCat(cat.id)}
-                    className={`min-h-[44px] pl-2 pr-4 rounded-2xl text-sm font-semibold flex items-center gap-2.5 whitespace-nowrap shrink-0 border transition-colors ${
-                      selectedCat === cat.id
-                        ? 'bg-[#FF5500] border-[#FF5500] text-white'
-                        : 'bg-[#121318] border-white/10 text-white/75 hover:text-white'
-                    }`}
-                  >
-                    {cat.photoUrl ? (
-                      <img
-                        src={cat.photoUrl}
-                        alt={cat.name}
-                        referrerPolicy="no-referrer"
-                        className="w-7 h-7 rounded-xl object-cover shrink-0"
-                      />
-                    ) : (
-                      <span className="w-7 h-7 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
-                        <UtensilsCrossed className="w-3.5 h-3.5" />
-                      </span>
-                    )}
-                    {cat.name}
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* Menu Grid */}
+          {/* Menu Cards */}
           <section className="px-4 sm:px-8 py-5">
             {visibleProducts.length === 0 ? (
               <div className="rounded-3xl bg-[#121318] border border-white/10 py-16 px-6 text-center">
                 <UtensilsCrossed className="w-10 h-10 text-white/20 mx-auto mb-3" />
-                <p className="font-display text-lg font-semibold text-white/70">
-                  Sem produtos ainda
-                </p>
+                <p className="font-display text-lg font-semibold text-white/70">{t('noProducts')}</p>
               </div>
             ) : (
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
                 {visibleProducts.map((product) => {
-                  const qty = cart[product.id] || 0;
-                  const outOfStock = product.stock <= 0;
+                  const sec = getProductSection(product);
+                  const isFood = sec === 'comida';
+                  const isCombo = sec === 'combo';
+                  const isAvailable = isFood
+                    ? isFoodSlotAvailable(product.foodSlot, chickenStock, product)
+                    : isCombo
+                      ? isComboAvailable(product, products, chickenStock)
+                      : !product.tempSoldOut && product.stock > 0;
+
+                  const currentCut = isFood ? getDefaultCutForProduct(product) : undefined;
+                  const breastAvail = Math.max(0, chickenStock.peitosLeft - reservedChicken.peitos);
+                  const thighAvail = Math.max(0, chickenStock.coxasLeft - reservedChicken.coxas);
+
                   return (
                     <motion.div
                       key={product.id}
-                      whileTap={outOfStock ? undefined : { scale: 0.97 }}
-                      className={`group rounded-2xl bg-[#121318] border border-white/10 overflow-hidden flex flex-col transition-colors ${
-                        outOfStock ? 'opacity-50' : 'hover:border-[#FF5500]/50'
+                      className={`rounded-2xl bg-[#121318] border border-white/10 overflow-hidden flex flex-col transition-colors ${
+                        !isAvailable ? 'opacity-65' : 'hover:border-[#FF5500]/50'
                       }`}
                     >
-                      <button
-                        type="button"
-                        disabled={outOfStock}
-                        onClick={() => addToCart(product)}
-                        className="relative aspect-[4/3] w-full overflow-hidden bg-[#0E0F14] text-left"
-                      >
+                      <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#0E0F14]">
                         <ProductImage src={product.photoUrl} alt={product.name} />
-                        {outOfStock && (
-                          <div className="absolute inset-0 bg-black/65 flex items-center justify-center">
-                            <span className="text-xs font-bold text-white/80">Esgotado</span>
-                          </div>
-                        )}
-                      </button>
+                        <span
+                          className={`absolute top-2.5 right-2.5 px-2.5 py-1 rounded-lg text-[11px] font-extrabold uppercase tracking-wide shadow ${
+                            isAvailable
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-red-600 text-white'
+                          }`}
+                        >
+                          {isAvailable ? t('available') : t('soldOut')}
+                        </span>
+                      </div>
 
-                      <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
-                        <div>
-                          <h3 className="font-display text-sm sm:text-base font-bold text-white leading-snug line-clamp-2">
-                            {product.name}
-                          </h3>
+                      <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <h3 className="font-display text-base sm:text-lg font-bold text-white leading-snug">
+                              {isFood && product.foodSlot
+                                ? getFoodSlotLabel(product.foodSlot, t)
+                                : product.name}
+                            </h3>
+                            <span className="font-mono-num text-base font-extrabold text-[#F4C462] shrink-0">
+                              {formatMT(product.price)}
+                            </span>
+                          </div>
                           {product.description && (
-                            <p className="text-xs text-white/50 mt-1 line-clamp-1">
+                            <p className="text-xs text-white/55 line-clamp-1">
                               {product.description}
                             </p>
                           )}
                         </div>
 
-                        <div className="flex items-center justify-between gap-2 pt-1">
-                          <span className="font-mono-num text-sm sm:text-base font-bold text-[#F4C462]">
-                            {formatMT(product.price)}
-                          </span>
+                        {/* Cut Picker for 1 Peça & Meio Frango */}
+                        {isFood && product.foodSlot === '1_peca' && (
+                          <div className="grid grid-cols-2 gap-2">
+                            {(['peito', 'coxa'] as ChickenCut[]).map((cut) => {
+                              const check = isCutAvailable(cut, chickenStock, reservedChicken);
+                              const active = currentCut === cut;
+                              return (
+                                <button
+                                  key={cut}
+                                  type="button"
+                                  disabled={!check.ok || !isAvailable}
+                                  onClick={() => handleSelectCut(product, cut)}
+                                  className={`min-h-[40px] px-2.5 rounded-xl text-xs font-bold border flex items-center justify-center gap-1 transition-colors ${
+                                    !check.ok
+                                      ? 'bg-red-950/30 border-red-500/40 text-red-400 cursor-not-allowed'
+                                      : active
+                                        ? 'bg-[#FF5500] border-[#FF5500] text-white'
+                                        : 'bg-[#08080A] border-white/15 text-white/80'
+                                  }`}
+                                >
+                                  <span>{getCutLabel(cut, t)}</span>
+                                  {!check.ok && <span className="text-[10px]">· {t('soldOut')}</span>}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
 
-                          {qty === 0 ? (
-                            <button
-                              type="button"
-                              disabled={outOfStock}
-                              onClick={() => addToCart(product)}
-                              aria-label={`Adicionar ${product.name}`}
-                              className="min-h-[42px] min-w-[42px] rounded-xl bg-[#FF5500] hover:bg-[#E04B00] disabled:bg-white/10 text-white flex items-center justify-center active:scale-90 transition-transform"
-                            >
-                              <Plus className="w-5 h-5" />
-                            </button>
-                          ) : (
-                            <div className="flex items-center gap-1 bg-[#08080A] border border-[#FF5500]/50 rounded-xl p-0.5">
+                        {isFood && product.foodSlot === 'meio' && (
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {(['2peito', '2coxa', 'misto'] as ChickenCut[]).map((cut) => {
+                              const check = isCutAvailable(cut, chickenStock, reservedChicken);
+                              const active = currentCut === cut;
+                              return (
+                                <button
+                                  key={cut}
+                                  type="button"
+                                  disabled={!isAvailable}
+                                  onClick={() => handleSelectCut(product, cut)}
+                                  className={`min-h-[40px] px-1.5 rounded-xl text-[11px] font-bold border text-center leading-tight transition-colors ${
+                                    !check.ok
+                                      ? 'bg-red-950/30 border-red-500/40 text-red-400'
+                                      : active
+                                        ? 'bg-[#FF5500] border-[#FF5500] text-white'
+                                        : 'bg-[#08080A] border-white/15 text-white/80'
+                                  }`}
+                                >
+                                  {getCutLabel(cut, t)}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {isFood && product.foodSlot === 'completo' && (
+                          <div className="text-xs font-semibold text-white/65">
+                            {t('fullCut')}
+                          </div>
+                        )}
+
+                        {/* Warning & Suggestion when e.g. only 1 Peito remains */}
+                        {cutWarning?.productId === product.id && (
+                          <div className="rounded-xl bg-red-500/15 border border-red-500/40 p-2.5 space-y-2">
+                            <p className="text-xs font-bold text-red-300 flex items-center gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                              {cutWarning.message}
+                            </p>
+                            {cutWarning.suggestMixed && (
                               <button
                                 type="button"
-                                onClick={() => updateCartQty(product.id, -1, product.stock)}
-                                className="min-h-[38px] min-w-[36px] rounded-lg hover:bg-white/10 text-white flex items-center justify-center"
+                                onClick={() => {
+                                  setSelectedCutByProd((prev) => ({
+                                    ...prev,
+                                    [product.id]: 'misto',
+                                  }));
+                                  setCutWarning(null);
+                                  addProductToCart(product, 'misto');
+                                }}
+                                className="w-full min-h-[36px] rounded-lg bg-[#F4C462] text-[#08080A] text-xs font-extrabold"
                               >
-                                <Minus className="w-4 h-4" />
+                                {t('useMixed')}
                               </button>
-                              <span className="font-mono-num text-sm font-bold w-6 text-center text-white">
-                                {qty}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => updateCartQty(product.id, 1, product.stock)}
-                                className="min-h-[38px] min-w-[36px] rounded-lg bg-[#FF5500] text-white flex items-center justify-center"
-                              >
-                                <Plus className="w-4 h-4" />
-                              </button>
-                            </div>
-                          )}
-                        </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Small piece availability line under food options */}
+                        {isFood && (
+                          <p className="text-[11px] font-mono-num text-white/55">
+                            {t('breast')}: {breastAvail} {t('availShort')} · {t('thigh')}:{' '}
+                            {thighAvail} {t('availShort')}
+                          </p>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={!isAvailable}
+                          onClick={() => addProductToCart(product)}
+                          className="w-full min-h-[46px] rounded-xl bg-[#FF5500] hover:bg-[#E04B00] disabled:bg-white/10 disabled:text-white/35 text-white font-bold text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-transform"
+                        >
+                          <Plus className="w-4 h-4" />
+                          {isAvailable ? t('order') : t('soldOut')}
+                        </button>
                       </div>
                     </motion.div>
                   );
@@ -642,22 +873,22 @@ export function CustomerView({
           </section>
         </main>
       ) : (
-        /* Pedidos & Acompanhamento */
+        /* Orders & Tracking */
         <main className="max-w-4xl mx-auto px-4 sm:px-8 py-6 space-y-4">
           <div className="flex items-center justify-between">
-            <h2 className="font-display text-xl font-bold text-white">Meus Pedidos</h2>
+            <h2 className="font-display text-xl font-bold text-white">{t('myOrders')}</h2>
             <button
               onClick={() => setTab('menu')}
               className="min-h-[42px] px-4 rounded-xl bg-[#FF5500] text-white text-xs font-bold"
             >
-              Novo Pedido
+              {t('newOrder')}
             </button>
           </div>
 
           {orders.length === 0 ? (
             <div className="rounded-3xl bg-[#121318] border border-white/10 py-14 px-6 text-center">
               <ShoppingBag className="w-10 h-10 text-white/20 mx-auto mb-3" />
-              <p className="text-sm text-white/60">Sem pedidos ainda</p>
+              <p className="text-sm text-white/60">{t('noOrders')}</p>
             </div>
           ) : (
             <div className="space-y-4">
@@ -677,7 +908,6 @@ export function CustomerView({
                     key={order.id}
                     className="rounded-2xl bg-[#121318] border border-white/10 p-4 sm:p-5 space-y-4"
                   >
-                    {/* Header row */}
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-2.5">
                         <span className="font-mono-num text-lg font-bold text-[#F4C462]">
@@ -689,7 +919,7 @@ export function CustomerView({
                         </span>
                         <span className="text-xs text-white/40">·</span>
                         <span className="text-xs text-[#0EA5E9] font-semibold">
-                          {order.type === 'entrega' ? 'Entrega' : 'Levantar'}
+                          {order.type === 'entrega' ? t('delivery') : t('pickup')}
                         </span>
                       </div>
 
@@ -698,7 +928,6 @@ export function CustomerView({
                       </span>
                     </div>
 
-                    {/* Items summary */}
                     <div className="text-sm text-white/80 space-y-1">
                       {order.items.map((item, i) => (
                         <div key={i} className="flex justify-between">
@@ -712,20 +941,19 @@ export function CustomerView({
                       ))}
                     </div>
 
-                    {/* Payment First Box */}
                     {isWaitingPay && order.paymentStatus === 'pendente' && (
                       <div className="rounded-2xl bg-[#08080A] border border-[#FF5500]/40 p-4 space-y-3">
                         <div className="flex items-center justify-between">
                           <span className="text-sm font-bold text-[#FF5500] flex items-center gap-1.5">
                             <Timer className="w-4 h-4" />
-                            Pagar em {minsStr}:{secsStr}
+                            {t('payIn')} {minsStr}:{secsStr}
                           </span>
                           <span className="text-xs font-semibold text-[#F4C462]">
                             {order.paymentMethod}
                           </span>
                         </div>
 
-                        {payInfo ? (
+                        {payInfo && (
                           <div className="flex items-center justify-between gap-3 bg-[#121318] rounded-xl p-3 border border-white/10">
                             <div className="min-w-0">
                               <p className="font-mono-num text-base font-bold text-white">
@@ -740,43 +968,38 @@ export function CustomerView({
                               {copiedKey === order.id ? (
                                 <>
                                   <Check className="w-4 h-4 text-emerald-400" />
-                                  Copiado
+                                  {t('copied')}
                                 </>
                               ) : (
                                 <>
                                   <Copy className="w-4 h-4" />
-                                  Copiar
+                                  {t('copy')}
                                 </>
                               )}
                             </button>
                           </div>
-                        ) : (
-                          <p className="text-xs text-white/50">Número indisponível</p>
                         )}
 
                         <button
                           onClick={() => handleMarkPaid(order.id)}
                           className="w-full min-h-[48px] rounded-xl bg-[#FF5500] hover:bg-[#E04B00] text-white font-bold text-sm"
                         >
-                          Já Paguei
+                          {t('paidBtn')}
                         </button>
                       </div>
                     )}
 
                     {isWaitingPay && order.paymentStatus === 'confirmar' && (
                       <div className="rounded-xl bg-[#F4C462]/10 border border-[#F4C462]/30 px-4 py-3 text-xs font-semibold text-[#F4C462]">
-                        A confirmar pagamento no Balcão...
+                        {t('confirmingPay')}
                       </div>
                     )}
 
-                    {/* Status Progress Bar */}
                     {order.status !== 'cancelado' && !isWaitingPay && (
                       <div className="space-y-2 pt-1">
                         <div className="flex items-center justify-between text-xs">
                           <span className="font-semibold text-white">
-                            {order.status === 'entregue'
-                              ? 'Entregue'
-                              : progressSteps[Math.max(0, progIdx)]?.label}
+                            {getStatusLabel(order.status, t)}
                           </span>
                           {order.estimatedTime && (
                             <span className="text-[#0EA5E9] font-semibold flex items-center gap-1">
@@ -808,11 +1031,10 @@ export function CustomerView({
 
                     {order.status === 'cancelado' && (
                       <div className="rounded-xl bg-red-500/10 border border-red-500/20 px-3.5 py-2.5 text-xs text-red-400">
-                        Cancelado {order.cancelReason ? `· ${order.cancelReason}` : ''}
+                        {t('cancelled')} {order.cancelReason ? `· ${order.cancelReason}` : ''}
                       </div>
                     )}
 
-                    {/* Actions */}
                     <div className="flex items-center gap-2 pt-1">
                       {order.status !== 'cancelado' && (
                         <button
@@ -820,7 +1042,7 @@ export function CustomerView({
                           className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#0EA5E9]/15 hover:bg-[#0EA5E9]/25 text-[#0EA5E9] text-xs font-bold flex items-center justify-center gap-2"
                         >
                           <MessageCircle className="w-4 h-4" />
-                          Chat Balcão
+                          {t('chatCounter')}
                         </button>
                       )}
                       <button
@@ -828,7 +1050,7 @@ export function CustomerView({
                         className="flex-1 min-h-[44px] px-4 rounded-xl bg-white/5 hover:bg-white/10 text-white text-xs font-bold flex items-center justify-center gap-2"
                       >
                         <RotateCcw className="w-4 h-4 text-[#F4C462]" />
-                        Pedir de Novo
+                        {t('orderAgain')}
                       </button>
                     </div>
                   </div>
@@ -839,7 +1061,6 @@ export function CustomerView({
         </main>
       )}
 
-      {/* Floating Compact Cart Bar (within 15% cap) */}
       <AnimatePresence>
         {cartCount > 0 && !cartOpen && (
           <motion.div
@@ -857,7 +1078,7 @@ export function CustomerView({
               <span className="flex items-center gap-2.5">
                 <ShoppingBag className="w-5 h-5" />
                 <span className="font-mono-num">{cartCount}</span>
-                <span>Ver Carrinho</span>
+                <span>{t('viewCart')}</span>
               </span>
               <span className="font-mono-num text-base text-[#F4C462]">
                 {formatMT(subtotal)}
@@ -867,14 +1088,14 @@ export function CustomerView({
         )}
       </AnimatePresence>
 
-      {/* Cart & Checkout Drawer */}
+      {/* Cart Drawer */}
       {cartOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center">
           <div className="w-full sm:max-w-lg bg-[#121318] border border-white/10 rounded-t-3xl sm:rounded-3xl max-h-[90vh] flex flex-col overflow-hidden">
             <div className="flex items-center justify-between px-5 py-4 border-b border-white/10">
               <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
                 <ShoppingBag className="w-5 h-5 text-[#FF5500]" />
-                Carrinho
+                {t('cart')}
               </h2>
               <button
                 onClick={() => setCartOpen(false)}
@@ -885,45 +1106,39 @@ export function CustomerView({
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-5">
-              {/* Items */}
               <div className="space-y-3">
-                {cartItems.map((item) => {
-                  const prod = products.find((p) => p.id === item.productId);
-                  const maxStock = prod?.stock ?? item.qty;
-                  return (
-                    <div
-                      key={item.productId}
-                      className="flex items-center justify-between gap-3 bg-[#08080A] rounded-2xl p-3 border border-white/5"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-semibold text-white truncate">{item.name}</p>
-                        <p className="font-mono-num text-xs text-[#F4C462] mt-0.5">
-                          {formatMT(item.price)}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          onClick={() => updateCartQty(item.productId, -1, maxStock)}
-                          className="min-h-[40px] min-w-[40px] rounded-xl bg-white/5 hover:bg-white/10 flex items-center justify-center"
-                        >
-                          <Minus className="w-4 h-4" />
-                        </button>
-                        <span className="font-mono-num text-sm font-bold w-6 text-center">
-                          {item.qty}
-                        </span>
-                        <button
-                          onClick={() => updateCartQty(item.productId, 1, maxStock)}
-                          className="min-h-[40px] min-w-[40px] rounded-xl bg-[#FF5500] text-white flex items-center justify-center"
-                        >
-                          <Plus className="w-4 h-4" />
-                        </button>
-                      </div>
+                {Object.entries(cart).map(([key, item]) => (
+                  <div
+                    key={key}
+                    className="flex items-center justify-between gap-3 bg-[#08080A] rounded-2xl p-3 border border-white/5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-white truncate">{item.name}</p>
+                      <p className="font-mono-num text-xs text-[#F4C462] mt-0.5">
+                        {formatMT(item.price)}
+                      </p>
                     </div>
-                  );
-                })}
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        onClick={() => updateCartKeyQty(key, -1)}
+                        className="min-h-[40px] min-w-[40px] rounded-xl bg-white/5 hover:bg-white/10 flex items-center justify-center"
+                      >
+                        <Minus className="w-4 h-4" />
+                      </button>
+                      <span className="font-mono-num text-sm font-bold w-6 text-center">
+                        {item.qty}
+                      </span>
+                      <button
+                        onClick={() => updateCartKeyQty(key, 1)}
+                        className="min-h-[40px] min-w-[40px] rounded-xl bg-[#FF5500] text-white flex items-center justify-center"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
 
-              {/* Delivery or Pickup */}
               <div className="space-y-3">
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -936,7 +1151,7 @@ export function CustomerView({
                     }`}
                   >
                     <Truck className="w-4 h-4" />
-                    Entrega
+                    {t('delivery')}
                   </button>
                   <button
                     type="button"
@@ -948,7 +1163,7 @@ export function CustomerView({
                     }`}
                   >
                     <Store className="w-4 h-4" />
-                    Levantar
+                    {t('pickup')}
                   </button>
                 </div>
 
@@ -971,19 +1186,18 @@ export function CustomerView({
                       type="text"
                       value={address}
                       onChange={(e) => setAddress(e.target.value)}
-                      placeholder="Bairro / Casa / Referência"
+                      placeholder={t('addressPlaceholder')}
                       className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white placeholder:text-white/40 focus:outline-none focus:border-[#0EA5E9]"
                     />
                   </div>
                 )}
               </div>
 
-              {/* Payment First Selector */}
               <div className="space-y-2">
-                <p className="text-xs font-semibold text-white/60">Pagamento</p>
+                <p className="text-xs font-semibold text-white/60">{t('payment')}</p>
                 {availablePayments.length === 0 ? (
                   <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/20 rounded-xl p-3">
-                    Sem contas configuradas
+                    {t('noPaymentsCfg')}
                   </p>
                 ) : (
                   <div className="grid grid-cols-3 gap-2">
@@ -1016,12 +1230,12 @@ export function CustomerView({
               <div className="space-y-1 text-sm">
                 {deliveryFee > 0 && (
                   <div className="flex justify-between text-white/60">
-                    <span>Entrega</span>
+                    <span>{t('delivery')}</span>
                     <span className="font-mono-num">{formatMT(deliveryFee)}</span>
                   </div>
                 )}
                 <div className="flex justify-between text-base font-bold text-white">
-                  <span>Total</span>
+                  <span>{t('total')}</span>
                   <span className="font-mono-num text-[#F4C462]">{formatMT(total)}</span>
                 </div>
               </div>
@@ -1032,14 +1246,13 @@ export function CustomerView({
                 onClick={handleCheckout}
                 className="w-full min-h-[52px] rounded-2xl bg-[#FF5500] hover:bg-[#E04B00] disabled:opacity-40 text-white font-bold text-base active:scale-[0.98] transition-transform"
               >
-                {submitting ? 'A enviar...' : currentUser ? 'Pagar Agora' : 'Entrar e Pedir'}
+                {submitting ? t('sending') : currentUser ? t('payNow') : t('loginAndOrder')}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Order Chat Drawer */}
       {chatOrder && currentUser && (
         <ChatDrawer
           order={chatOrder}
@@ -1049,7 +1262,6 @@ export function CustomerView({
         />
       )}
 
-      {/* Subtle staff access footer */}
       <footer className="max-w-7xl mx-auto px-4 sm:px-8 pt-8 pb-6 border-t border-white/5 flex items-center justify-between text-xs text-white/35">
         <span>{settings.restaurantName || 'Piri Piri Chicken Tofo'}</span>
         {!currentUser && (
@@ -1057,7 +1269,7 @@ export function CustomerView({
             onClick={() => onRequireAuth('equipa')}
             className="hover:text-white/70 transition-colors py-2"
           >
-            Acesso Equipa
+            {t('staffAccess')}
           </button>
         )}
       </footer>

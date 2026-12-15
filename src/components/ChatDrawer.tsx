@@ -8,6 +8,7 @@ import {
   sendChatMessage,
   formatTime,
 } from '../lib/backend';
+import { useLang } from '../lib/i18n';
 import { playChatPing } from '../lib/sound';
 import { ChatDoc, ChatMessage, Order, UserProfile } from '../types';
 
@@ -19,6 +20,7 @@ interface ChatDrawerProps {
 }
 
 export function ChatDrawer({ order, currentUser, roleView, onClose }: ChatDrawerProps) {
+  const { t, lang } = useLang();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
@@ -73,7 +75,8 @@ export function ChatDrawer({ order, currentUser, roleView, onClose }: ChatDrawer
     await updateDoc(doc(db, 'orders', order.id), {
       estimatedTime: minutes,
     });
-    await handleSend(`Aceito, ${minutes} min`, {
+    const txt = lang === 'en' ? `Accepted, ${minutes} min` : `Aceito, ${minutes} min`;
+    await handleSend(txt, {
       actionType: 'time_offer',
       offeredMinutes: minutes,
     });
@@ -83,14 +86,15 @@ export function ChatDrawer({ order, currentUser, roleView, onClose }: ChatDrawer
     await updateDoc(doc(db, 'orders', order.id), {
       estimatedTime: minutes,
     });
-    await handleSend(`Ok, ${minutes} min aceites`, {
+    const txt = lang === 'en' ? `Ok, ${minutes} min` : `Ok, ${minutes} min`;
+    await handleSend(txt, {
       actionType: 'time_accepted',
       offeredMinutes: minutes,
     });
   };
 
-  const clientQuickChips = ['Sem picante', 'Muito picante', 'Estou a chegar', 'Ok'];
-  const staffQuickChips = ['Sem picante anotado', 'Quase pronto', 'Já saiu'];
+  const clientQuickChips = [t('noSpicy'), t('extraSpicy'), t('arriving'), t('okThanks')];
+  const staffQuickChips = [t('noSpicyOk'), t('almostReady'), t('outNow')];
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
@@ -105,17 +109,17 @@ export function ChatDrawer({ order, currentUser, roleView, onClose }: ChatDrawer
               <div className="flex items-center gap-2">
                 <span className="font-mono-num font-bold text-[#F4C462]">{order.orderNumber}</span>
                 <span className="text-sm font-semibold text-white truncate">
-                  {roleView === 'cliente' ? 'Balcão Tofo' : order.customerName}
+                  {roleView === 'cliente' ? t('counter') : order.customerName}
                 </span>
               </div>
               <p className="text-xs text-white/50 truncate">
-                {order.estimatedTime ? `Tempo: ${order.estimatedTime} min` : 'Chat do pedido'}
+                {order.estimatedTime ? `${t('timeLabel')}: ${order.estimatedTime} min` : t('chat')}
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            aria-label="Fechar"
+            aria-label={t('back')}
             className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-white/60 hover:text-white hover:bg-white/10 transition-colors"
           >
             <X className="w-5 h-5" />
@@ -125,17 +129,12 @@ export function ChatDrawer({ order, currentUser, roleView, onClose }: ChatDrawer
         {/* Messages */}
         <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-[#0B0C10]">
           {messages.length === 0 && (
-            <div className="text-center py-8 text-white/40 text-sm">
-              Sem mensagens ainda
-            </div>
+            <div className="text-center py-8 text-white/40 text-sm">{t('noMessages')}</div>
           )}
           {messages.map((msg) => {
             const isMine = msg.from === roleView;
             return (
-              <div
-                key={msg.id}
-                className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
-              >
+              <div key={msg.id} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
                 <div
                   className={`max-w-[82%] px-3.5 py-2.5 rounded-2xl text-sm ${
                     isMine
@@ -152,7 +151,7 @@ export function ChatDrawer({ order, currentUser, roleView, onClose }: ChatDrawer
                         className="mt-2 w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#F4C462] text-[#08080A] font-semibold text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-transform"
                       >
                         <Check className="w-4 h-4" />
-                        Aceitar Tempo
+                        {t('acceptTime')}
                       </button>
                     )}
                 </div>
@@ -170,7 +169,7 @@ export function ChatDrawer({ order, currentUser, roleView, onClose }: ChatDrawer
           <div className="px-3 pt-2.5 pb-1 bg-[#121318] border-t border-white/5 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             <span className="text-xs text-white/50 flex items-center gap-1 shrink-0 mr-1">
               <Clock className="w-3.5 h-3.5 text-[#F4C462]" />
-              Tempo:
+              {t('timeLabel')}:
             </span>
             {[20, 30, 45].map((mins) => (
               <button
@@ -178,7 +177,7 @@ export function ChatDrawer({ order, currentUser, roleView, onClose }: ChatDrawer
                 onClick={() => handleOfferTime(mins)}
                 className="min-h-[36px] px-3 rounded-lg bg-[#0EA5E9]/15 text-[#0EA5E9] hover:bg-[#0EA5E9]/25 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
               >
-                Aceito, {mins}m
+                {mins}m
               </button>
             ))}
           </div>
@@ -209,13 +208,13 @@ export function ChatDrawer({ order, currentUser, roleView, onClose }: ChatDrawer
             type="text"
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder="Escrever..."
+            placeholder={t('writePlaceholder')}
             className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-[#0B0C10] border border-white/10 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#FF5500]"
           />
           <button
             type="submit"
             disabled={!text.trim() || sending}
-            aria-label="Enviar"
+            aria-label={t('send')}
             className="min-h-[44px] min-w-[44px] px-4 rounded-xl bg-[#FF5500] disabled:opacity-40 text-white flex items-center justify-center active:scale-95 transition-transform"
           >
             <Send className="w-4 h-4" />

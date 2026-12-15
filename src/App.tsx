@@ -3,6 +3,7 @@ import {
   auth,
   collection,
   db,
+  DEFAULT_CHICKEN_STOCK,
   DEFAULT_SETTINGS,
   doc,
   getAuthorizedTeamRole,
@@ -12,7 +13,8 @@ import {
   setDoc,
   signOut,
 } from './lib/backend';
-import { Category, Product, RestaurantSettings, UserProfile } from './types';
+import { LanguageProvider } from './lib/i18n';
+import { Category, ChickenStock, Product, RestaurantSettings, UserProfile } from './types';
 import { AuthView } from './components/AuthView';
 import { CustomerView } from './components/CustomerView';
 import { Flame } from 'lucide-react';
@@ -34,23 +36,31 @@ const ROLE_ROUTE_PATH: Record<UserProfile['role'], string> = {
   cliente: '/',
 };
 
-export default function App() {
+function AppContent() {
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [showAuthScreen, setShowAuthScreen] = useState(false);
   const [authInitialMode, setAuthInitialMode] = useState<'cliente' | 'equipa'>('cliente');
 
   const [settings, setSettings] = useState<RestaurantSettings>(DEFAULT_SETTINGS);
+  const [chickenStock, setChickenStock] = useState<ChickenStock>(DEFAULT_CHICKEN_STOCK);
   const [categories, setCategories] = useState<Category[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
 
-  // Real-time Settings, Categories, Products listeners
   useEffect(() => {
     const unsubSettings = onSnapshot(doc(db, 'settings', 'main'), (snap) => {
       if (snap.exists()) {
         setSettings({ ...DEFAULT_SETTINGS, ...(snap.data() as Partial<RestaurantSettings>) });
       } else {
         setSettings(DEFAULT_SETTINGS);
+      }
+    });
+
+    const unsubChicken = onSnapshot(doc(db, 'settings', 'chickenStock'), (snap) => {
+      if (snap.exists()) {
+        setChickenStock({ ...DEFAULT_CHICKEN_STOCK, ...(snap.data() as Partial<ChickenStock>) });
+      } else {
+        setChickenStock(DEFAULT_CHICKEN_STOCK);
       }
     });
 
@@ -74,12 +84,12 @@ export default function App() {
 
     return () => {
       unsubSettings();
+      unsubChicken();
       unsubCats();
       unsubProds();
     };
   }, []);
 
-  // Enforce strict role isolation on URL path (e.g. Balcao cannot open /dono)
   useEffect(() => {
     if (!authReady) return;
     const enforcePath = () => {
@@ -93,7 +103,6 @@ export default function App() {
     return () => window.removeEventListener('popstate', enforcePath);
   }, [authReady, currentUser]);
 
-  // Auth listener & user role resolution
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) {
@@ -165,7 +174,6 @@ export default function App() {
     );
   }
 
-  // Show Auth modal/screen when requested by unauthenticated visitor
   if (!currentUser && showAuthScreen) {
     return (
       <AuthView
@@ -186,12 +194,12 @@ export default function App() {
     </div>
   );
 
-  // Role-based routing
   if (currentUser?.role === 'dono') {
     return (
       <Suspense fallback={loadingFallback}>
         <OwnerView
           settings={settings}
+          chickenStock={chickenStock}
           categories={categories}
           products={products}
           currentUser={currentUser}
@@ -206,7 +214,7 @@ export default function App() {
       <Suspense fallback={loadingFallback}>
         <CounterView
           settings={settings}
-          categories={categories}
+          chickenStock={chickenStock}
           products={products}
           currentUser={currentUser}
           onLogout={handleLogout}
@@ -227,11 +235,10 @@ export default function App() {
     );
   }
 
-  // Default: Customer / Public Beach Storefront
   return (
     <CustomerView
       settings={settings}
-      categories={categories}
+      chickenStock={chickenStock}
       products={products}
       currentUser={currentUser}
       onRequireAuth={(mode = 'cliente') => {
@@ -240,5 +247,13 @@ export default function App() {
       }}
       onLogout={handleLogout}
     />
+  );
+}
+
+export default function App() {
+  return (
+    <LanguageProvider>
+      <AppContent />
+    </LanguageProvider>
   );
 }

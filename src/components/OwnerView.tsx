@@ -25,10 +25,12 @@ import {
 } from 'lucide-react';
 import {
   addDoc,
+  adjustChickenParts,
   approveOrderCancellation,
   collection,
   createStaffAccount,
   db,
+  deleteDoc,
   doc,
   formatMT,
   formatTime,
@@ -38,18 +40,25 @@ import {
   orderBy,
   query,
   setDoc,
+  setMorningChickens,
   updateDoc,
 } from '../lib/backend';
+import { getFoodSlotLabel, LangSwitchButton, useLang } from '../lib/i18n';
+import { getFoodSlotOrder, getProductSection } from '../lib/chickenRules';
 import { compressAndUploadImage } from '../lib/media';
 import {
   AuditLog,
   Category,
+  ChickenCut,
+  ChickenStock,
   ComboItem,
   DailyClose,
   DeliveryZone,
+  FoodSlot,
   Order,
   PaymentMethod,
   Product,
+  ProductSection,
   RestaurantSettings,
   UserProfile,
 } from '../types';
@@ -60,6 +69,7 @@ import { ChatDrawer } from './ChatDrawer';
 
 interface OwnerViewProps {
   settings: RestaurantSettings;
+  chickenStock: ChickenStock;
   categories: Category[];
   products: Product[];
   currentUser: UserProfile;
@@ -78,46 +88,48 @@ type OwnerTab =
 
 export function OwnerView({
   settings,
-  categories,
+  chickenStock,
   products,
   currentUser,
   onLogout,
 }: OwnerViewProps) {
+  const { t } = useLang();
   const [tab, setTab] = useState<OwnerTab>('produtos');
 
-  // Real-time orders, staff users, audit logs, daily closes
   const [orders, setOrders] = useState<Order[]>([]);
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [dailyCloses, setDailyCloses] = useState<DailyClose[]>([]);
   const [chatOrder, setChatOrder] = useState<Order | null>(null);
 
-  // Category modal state
-  const [catModalOpen, setCatModalOpen] = useState(false);
-  const [catName, setCatName] = useState('');
-  const [catOrder, setCatOrder] = useState(1);
-  const [catPhotoUrl, setCatPhotoUrl] = useState('');
-  const [catUploading, setCatUploading] = useState(false);
+  // Chicken morning stock form
+  const [morningChickensInput, setMorningChickensInput] = useState(
+    String(chickenStock.chickensToday || 20)
+  );
+  const [peitosDraft, setPeitosDraft] = useState(String(chickenStock.peitosLeft || 0));
+  const [coxasDraft, setCoxasDraft] = useState(String(chickenStock.coxasLeft || 0));
+  const [chickenSaved, setChickenSaved] = useState(false);
 
-  // Product / Drink / Combo modal state
+  // Product / Food slot / Drink / Combo modal
   const [prodModalOpen, setProdModalOpen] = useState(false);
   const [editingProdId, setEditingProdId] = useState<string | null>(null);
+  const [prodSection, setProdSection] = useState<ProductSection>('comida');
+  const [prodFoodSlot, setProdFoodSlot] = useState<FoodSlot>('1_peca');
   const [prodName, setProdName] = useState('');
   const [prodPrice, setProdPrice] = useState('');
-  const [prodCatId, setProdCatId] = useState('');
   const [prodDesc, setProdDesc] = useState('');
-  const [prodStock, setProdStock] = useState('20');
+  const [prodStock, setProdStock] = useState('50');
   const [prodPhotoUrl, setProdPhotoUrl] = useState('');
-  const [prodIsCombo, setProdIsCombo] = useState(false);
   const [prodComboItems, setProdComboItems] = useState<ComboItem[]>([]);
+  const [comboIncludeCut, setComboIncludeCut] = useState<ChickenCut | ''>('completo');
   const [prodUploading, setProdUploading] = useState(false);
   const [prodSaving, setProdSaving] = useState(false);
 
-  // Stock quick edit buffer
+  // Drink stock quick edit buffer
   const [stockDrafts, setStockDrafts] = useState<Record<string, number>>({});
   const [stockSavedMsg, setStockSavedMsg] = useState(false);
 
-  // Staff creation state
+  // Staff creation
   const [staffName, setStaffName] = useState('');
   const [staffEmail, setStaffEmail] = useState('');
   const [staffPass, setStaffPass] = useState('');
@@ -125,14 +137,14 @@ export function OwnerView({
   const [staffError, setStaffError] = useState('');
   const [staffLoading, setStaffLoading] = useState(false);
 
-  // Settings form state
+  // Settings form
   const [cfg, setCfg] = useState<RestaurantSettings>(settings);
   const [newZoneName, setNewZoneName] = useState('');
   const [newZonePrice, setNewZonePrice] = useState('');
   const [cfgUploading, setCfgUploading] = useState<'logo' | 'cover' | null>(null);
   const [cfgSaved, setCfgSaved] = useState(false);
 
-  // Cancel modal for owner direct cancel
+  // Owner direct cancel modal
   const [cancelOrderTarget, setCancelOrderTarget] = useState<Order | null>(null);
   const [cancelReasonText, setCancelReasonText] = useState('');
 
@@ -141,12 +153,15 @@ export function OwnerView({
   }, [settings]);
 
   useEffect(() => {
+    setPeitosDraft(String(chickenStock.peitosLeft));
+    setCoxasDraft(String(chickenStock.coxasLeft));
+  }, [chickenStock.peitosLeft, chickenStock.coxasLeft]);
+
+  useEffect(() => {
     const unsubOrders = onSnapshot(
       query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(250)),
       (snap) => {
-        setOrders(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) }))
-        );
+        setOrders(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) })));
       }
     );
 
@@ -159,9 +174,7 @@ export function OwnerView({
     const unsubLogs = onSnapshot(
       query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(80)),
       (snap) => {
-        setAuditLogs(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLog, 'id'>) }))
-        );
+        setAuditLogs(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLog, 'id'>) })));
       }
     );
 
@@ -182,10 +195,32 @@ export function OwnerView({
     };
   }, []);
 
-  const lowStockCount = useMemo(
-    () => products.filter((p) => p.stock < 5).length,
+  const foodProducts = useMemo(
+    () =>
+      products
+        .filter((p) => getProductSection(p) === 'comida')
+        .sort((a, b) => getFoodSlotOrder(a.foodSlot) - getFoodSlotOrder(b.foodSlot)),
     [products]
   );
+
+  const drinkProducts = useMemo(
+    () => products.filter((p) => getProductSection(p) === 'bebida'),
+    [products]
+  );
+
+  const comboProducts = useMemo(
+    () => products.filter((p) => getProductSection(p) === 'combo'),
+    [products]
+  );
+
+  const lowDrinkCount = useMemo(
+    () => drinkProducts.filter((p) => p.stock < 5).length,
+    [drinkProducts]
+  );
+
+  const chickenLowAlertCount =
+    (chickenStock.peitosLeft > 0 && chickenStock.peitosLeft <= 5 ? 1 : 0) +
+    (chickenStock.coxasLeft > 0 && chickenStock.coxasLeft <= 5 ? 1 : 0);
 
   const cancelRequestCount = useMemo(
     () => orders.filter((o) => o.cancelRequested && o.status !== 'cancelado').length,
@@ -211,6 +246,10 @@ export function OwnerView({
       mKesh: 0,
     };
 
+    let counterRevenue = 0;
+    let counterCount = 0;
+    let onlineRevenue = 0;
+    let onlineCount = 0;
     const productCounts: Record<string, { name: string; qty: number; revenue: number }> = {};
     let totalRevenue = 0;
 
@@ -218,6 +257,13 @@ export function OwnerView({
       totalRevenue += o.total;
       if (byMethod[o.paymentMethod] !== undefined) {
         byMethod[o.paymentMethod] += o.total;
+      }
+      if (o.createdByRole === 'cliente') {
+        onlineRevenue += o.total;
+        onlineCount += 1;
+      } else {
+        counterRevenue += o.total;
+        counterCount += 1;
       }
       o.items.forEach((item) => {
         if (!productCounts[item.productId]) {
@@ -234,78 +280,73 @@ export function OwnerView({
       totalOrders: validOrders.length,
       cancelledCount: cancelledOrders.length,
       totalRevenue,
+      counterRevenue,
+      counterCount,
+      onlineRevenue,
+      onlineCount,
       byMethod,
       topProducts,
       allCancelled: orders.filter((o) => o.status === 'cancelado'),
     };
   }, [orders]);
 
-  // Handlers
-  const handleUploadCategoryPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setCatUploading(true);
-    try {
-      const url = await compressAndUploadImage(file, 'categories', 'category');
-      setCatPhotoUrl(url);
-    } finally {
-      setCatUploading(false);
+  // Open product modal helpers
+  const openFoodSlotModal = (slot: FoodSlot) => {
+    const existing = foodProducts.find((p) => p.foodSlot === slot);
+    if (existing) {
+      openEditProduct(existing);
+      return;
     }
-  };
-
-  const handleSaveCategory = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!catName.trim()) return;
-    await addDoc(collection(db, 'categories'), {
-      name: catName.trim(),
-      photoUrl: catPhotoUrl,
-      order: Number(catOrder) || 1,
-      active: true,
-      createdAt: Date.now(),
-    });
-    await logAudit('Criar Categoria', currentUser, catName.trim());
-    setCatName('');
-    setCatPhotoUrl('');
-    setCatOrder(categories.length + 1);
-    setCatModalOpen(false);
-  };
-
-  const openNewProductModal = (presetType: 'prato' | 'bebida' | 'combo') => {
     setEditingProdId(null);
+    setProdSection('comida');
+    setProdFoodSlot(slot);
+    setProdName(getFoodSlotLabel(slot, t));
+    setProdPrice('');
+    setProdDesc('');
+    setProdStock('999');
+    setProdPhotoUrl('');
+    setProdComboItems([]);
+    setProdModalOpen(true);
+  };
+
+  const openNewDrinkModal = () => {
+    setEditingProdId(null);
+    setProdSection('bebida');
     setProdName('');
     setProdPrice('');
     setProdDesc('');
-    setProdStock('30');
+    setProdStock('50');
     setProdPhotoUrl('');
-    setProdIsCombo(presetType === 'combo');
     setProdComboItems([]);
+    setProdModalOpen(true);
+  };
 
-    if (presetType === 'bebida') {
-      const drinkCat = categories.find((c) =>
-        c.name.toLowerCase().includes('bebida')
-      );
-      setProdCatId(drinkCat?.id || categories[0]?.id || '');
-    } else if (presetType === 'combo') {
-      const comboCat = categories.find((c) =>
-        c.name.toLowerCase().includes('combo')
-      );
-      setProdCatId(comboCat?.id || categories[0]?.id || '');
-    } else {
-      setProdCatId(categories[0]?.id || '');
-    }
+  const openNewComboModal = () => {
+    setEditingProdId(null);
+    setProdSection('combo');
+    setProdName('');
+    setProdPrice('');
+    setProdDesc('');
+    setProdStock('50');
+    setProdPhotoUrl('');
+    setProdComboItems([]);
+    setComboIncludeCut('completo');
     setProdModalOpen(true);
   };
 
   const openEditProduct = (p: Product) => {
+    const sec = getProductSection(p);
     setEditingProdId(p.id);
+    setProdSection(sec);
+    if (p.foodSlot) setProdFoodSlot(p.foodSlot);
     setProdName(p.name);
     setProdPrice(String(p.price));
-    setProdCatId(p.categoryId);
     setProdDesc(p.description || '');
     setProdStock(String(p.stock));
     setProdPhotoUrl(p.photoUrl || '');
-    setProdIsCombo(Boolean(p.isCombo));
     setProdComboItems(p.comboItems || []);
+    const chickenSub = (p.comboItems || []).find((x) => x.chickenCut);
+    setComboIncludeCut(chickenSub?.chickenCut || '');
     setProdModalOpen(true);
   };
 
@@ -326,15 +367,32 @@ export function OwnerView({
     if (!prodName.trim() || !prodPrice || prodSaving) return;
     setProdSaving(true);
     try {
+      let finalComboItems: ComboItem[] = [];
+      if (prodSection === 'combo') {
+        finalComboItems = prodComboItems.filter((x) => !x.chickenCut);
+        if (comboIncludeCut) {
+          finalComboItems.unshift({
+            productId: 'chicken_cut',
+            name: comboIncludeCut,
+            qty: 1,
+            chickenCut: comboIncludeCut,
+          });
+        }
+      }
+
+      const stockNum = Number(prodStock) || 0;
       const payload = {
         name: prodName.trim(),
         price: Number(prodPrice) || 0,
-        categoryId: prodCatId || categories[0]?.id || '',
+        categoryId: prodSection,
+        section: prodSection,
+        ...(prodSection === 'comida' ? { foodSlot: prodFoodSlot } : {}),
         photoUrl: prodPhotoUrl,
         description: prodDesc.trim(),
-        stock: Number(prodStock) || 0,
-        isCombo: prodIsCombo,
-        comboItems: prodIsCombo ? prodComboItems : [],
+        stock: prodSection === 'comida' ? 999 : stockNum,
+        ...(!editingProdId && prodSection === 'bebida' ? { initialStock: stockNum } : {}),
+        isCombo: prodSection === 'combo',
+        comboItems: prodSection === 'combo' ? finalComboItems : [],
       };
 
       if (editingProdId) {
@@ -344,6 +402,7 @@ export function OwnerView({
         const ref = await addDoc(collection(db, 'products'), {
           ...payload,
           active: true,
+          tempSoldOut: false,
           createdAt: Date.now(),
         });
         await logAudit('Criar Produto', currentUser, prodName.trim(), ref.id);
@@ -354,23 +413,45 @@ export function OwnerView({
     }
   };
 
-  const toggleProductActive = async (p: Product) => {
-    await updateDoc(doc(db, 'products', p.id), { active: !p.active });
-    await logAudit(
-      p.active ? 'Desativar Produto' : 'Ativar Produto',
-      currentUser,
-      p.name,
-      p.id
-    );
+  const handleDeleteProduct = async (p: Product) => {
+    await deleteDoc(doc(db, 'products', p.id));
+    await logAudit('Apagar Produto', currentUser, p.name, p.id);
   };
 
-  const handleSaveStockAll = async () => {
-    const updates = Object.entries(stockDrafts).map(([id, val]) =>
-      updateDoc(doc(db, 'products', id), { stock: Math.max(0, Number(val)) })
-    );
+  const toggleProductActive = async (p: Product) => {
+    await updateDoc(doc(db, 'products', p.id), {
+      active: !p.active,
+      tempSoldOut: false,
+    });
+    await logAudit(p.active ? 'Desativar Produto' : 'Ativar Produto', currentUser, p.name, p.id);
+  };
+
+  const handleApplyMorningChickens = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const count = Math.max(0, Number(morningChickensInput) || 0);
+    await setMorningChickens(count, currentUser);
+    setChickenSaved(true);
+    setTimeout(() => setChickenSaved(false), 1800);
+  };
+
+  const handleApplyManualParts = async () => {
+    await adjustChickenParts(Number(peitosDraft) || 0, Number(coxasDraft) || 0, currentUser);
+    setChickenSaved(true);
+    setTimeout(() => setChickenSaved(false), 1800);
+  };
+
+  const handleSaveDrinkStockAll = async () => {
+    const updates = Object.entries(stockDrafts).map(([id, val]) => {
+      const next = Math.max(0, Number(val));
+      return updateDoc(doc(db, 'products', id), {
+        stock: next,
+        initialStock: next,
+        tempSoldOut: false,
+      });
+    });
     await Promise.all(updates);
     if (updates.length > 0) {
-      await logAudit('Atualizar Stock', currentUser, `${updates.length} produtos`);
+      await logAudit('Atualizar Stock Bebidas', currentUser, `${updates.length} bebidas`);
     }
     setStockDrafts({});
     setStockSavedMsg(true);
@@ -387,7 +468,7 @@ export function OwnerView({
       setStaffEmail('');
       setStaffPass('');
     } catch (err: unknown) {
-      setStaffError((err as Error).message || 'Erro ao criar conta');
+      setStaffError((err as Error).message || 'Erro');
     } finally {
       setStaffLoading(false);
     }
@@ -452,48 +533,60 @@ export function OwnerView({
       cancelledOrders: todayStats.cancelledCount,
       totalRevenue: todayStats.totalRevenue,
       byMethod: todayStats.byMethod,
-      stockSnapshot: products.map((p) => ({ id: p.id, name: p.name, stock: p.stock })),
+      stockSnapshot: [
+        { id: 'peito', name: 'Peito', stock: chickenStock.peitosLeft },
+        { id: 'coxa', name: 'Coxa', stock: chickenStock.coxasLeft },
+        ...drinkProducts.map((p) => ({ id: p.id, name: p.name, stock: p.stock })),
+      ],
       closedBy: currentUser.name,
       createdAt: Date.now(),
     };
     const ref = await addDoc(collection(db, 'dailyCloses'), closeData);
-    await logAudit('Fecho do Dia', currentUser, `${dateLabel} · ${formatMT(todayStats.totalRevenue)}`, ref.id);
+    await logAudit(
+      'Fecho do Dia',
+      currentUser,
+      `${dateLabel} · ${formatMT(todayStats.totalRevenue)}`,
+      ref.id
+    );
   };
 
   const navItems: Array<{ key: OwnerTab; label: string; Icon: React.ElementType; badge?: number }> = [
-    { key: 'produtos', label: 'Produtos', Icon: Package },
-    { key: 'stock', label: 'Stock', Icon: Layers, badge: lowStockCount },
-    { key: 'pedidos', label: 'Pedidos', Icon: ShoppingBag, badge: cancelRequestCount },
-    { key: 'relatorios', label: 'Relatórios', Icon: BarChart3 },
-    { key: 'equipa', label: 'Equipa', Icon: Users },
-    { key: 'config', label: 'Config', Icon: Settings },
-    { key: 'balcao', label: 'Balcão', Icon: Store },
-    { key: 'cozinha', label: 'Cozinha', Icon: Flame },
+    { key: 'produtos', label: t('products'), Icon: Package },
+    { key: 'stock', label: t('stock'), Icon: Layers, badge: lowDrinkCount + chickenLowAlertCount },
+    { key: 'pedidos', label: t('orders'), Icon: ShoppingBag, badge: cancelRequestCount },
+    { key: 'relatorios', label: t('reports'), Icon: BarChart3 },
+    { key: 'equipa', label: t('team'), Icon: Users },
+    { key: 'config', label: t('config'), Icon: Settings },
+    { key: 'balcao', label: t('counter'), Icon: Store },
+    { key: 'cozinha', label: t('kitchen'), Icon: Flame },
   ];
+
+  const totalPiecesLeft = chickenStock.peitosLeft + chickenStock.coxasLeft;
 
   return (
     <div className="min-h-screen bg-[#08080A] text-[#F5F5F0]">
-      {/* Owner Top Bar */}
       <header className="sticky top-0 z-30 h-14 bg-[#121318]/95 backdrop-blur-md border-b border-white/10 px-4">
-        <div className="max-w-7xl mx-auto h-full flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto h-full flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <BrandLogo logoUrl={settings.logoUrl} name={settings.restaurantName} size="sm" />
             <span className="font-display font-bold text-white truncate">
-              Dono · {settings.restaurantName}
+              {t('owner')} · {settings.restaurantName}
             </span>
           </div>
 
-          <button
-            onClick={onLogout}
-            className="min-h-[40px] px-3.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-white/80 flex items-center gap-1.5 shrink-0"
-          >
-            <LogOut className="w-4 h-4 text-[#F4C462]" />
-            Sair
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <LangSwitchButton />
+            <button
+              onClick={onLogout}
+              className="min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-white/80 flex items-center gap-1.5 shrink-0"
+            >
+              <LogOut className="w-4 h-4 text-[#F4C462]" />
+              <span className="hidden sm:inline">{t('logout')}</span>
+            </button>
+          </div>
         </div>
       </header>
 
-      {/* Navigation Strip */}
       <div className="bg-[#0D0E12] border-b border-white/10 px-4">
         <div className="max-w-7xl mx-auto flex items-center gap-1.5 py-2 overflow-x-auto no-scrollbar">
           {navItems.map(({ key, label, Icon, badge }) => (
@@ -518,11 +611,10 @@ export function OwnerView({
         </div>
       </div>
 
-      {/* Embedded Counter or Kitchen Views */}
       {tab === 'balcao' && (
         <CounterView
           settings={settings}
-          categories={categories}
+          chickenStock={chickenStock}
           products={products}
           currentUser={currentUser}
           onLogout={onLogout}
@@ -539,145 +631,431 @@ export function OwnerView({
         />
       )}
 
-      {/* Owner Tabs Content */}
       {tab !== 'balcao' && tab !== 'cozinha' && (
         <main className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
-          {/* 1. PRODUTOS & CATEGORIAS */}
+          {/* LIVE ALERTS BANNER */}
+          {(chickenStock.peitosLeft <= 5 || chickenStock.coxasLeft <= 5) &&
+            chickenStock.chickensToday > 0 && (
+              <div className="rounded-2xl bg-red-950/40 border border-red-500/60 px-4 py-3 flex flex-wrap items-center gap-4 text-xs font-bold text-red-300">
+                {chickenStock.peitosLeft <= 5 && (
+                  <span className="flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-red-400" />
+                    {t('lowBreastAlert')} {chickenStock.peitosLeft}
+                  </span>
+                )}
+                {chickenStock.coxasLeft <= 5 && (
+                  <span className="flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-red-400" />
+                    {t('lowThighAlert')} {chickenStock.coxasLeft}
+                  </span>
+                )}
+              </div>
+            )}
+
+          {/* 1. PRODUTOS (COMIDA 3 SLOTS + BEBIDAS + COMBOS) */}
           {tab === 'produtos' && (
             <div className="space-y-6">
-              {/* Quick + Action Buttons */}
-              <div className="flex flex-wrap items-center gap-2.5">
-                <button
-                  onClick={() => {
-                    setCatOrder(categories.length + 1);
-                    setCatModalOpen(true);
-                  }}
-                  className="min-h-[46px] px-4 rounded-xl bg-[#0EA5E9] hover:bg-[#0284C7] text-white text-xs font-bold flex items-center gap-1.5"
-                >
-                  <Plus className="w-4 h-4" />
-                  Categoria
-                </button>
-                <button
-                  onClick={() => openNewProductModal('prato')}
-                  className="min-h-[46px] px-4 rounded-xl bg-[#FF5500] hover:bg-[#E04B00] text-white text-xs font-bold flex items-center gap-1.5"
-                >
-                  <Plus className="w-4 h-4" />
-                  Produto
-                </button>
-                <button
-                  onClick={() => openNewProductModal('bebida')}
-                  className="min-h-[46px] px-4 rounded-xl bg-[#F4C462] hover:bg-[#E5B552] text-[#08080A] text-xs font-bold flex items-center gap-1.5"
-                >
-                  <Coffee className="w-4 h-4" />
-                  Bebida
-                </button>
-                <button
-                  onClick={() => openNewProductModal('combo')}
-                  className="min-h-[46px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold flex items-center gap-1.5"
-                >
-                  <Plus className="w-4 h-4 text-[#FF5500]" />
-                  Combo
-                </button>
+              {/* Food: 3 Fixed Chicken Slots */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                    <Flame className="w-4 h-4 text-[#FF5500]" />
+                    {t('food')} (Frango)
+                  </h2>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  {(['1_peca', 'meio', 'completo'] as FoodSlot[]).map((slot) => {
+                    const existing = foodProducts.find((p) => p.foodSlot === slot);
+                    return (
+                      <div
+                        key={slot}
+                        className={`rounded-2xl bg-[#121318] border p-4 flex flex-col justify-between gap-3 ${
+                          existing && !existing.active
+                            ? 'opacity-55 border-white/5'
+                            : 'border-white/10'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className="w-16 h-16 rounded-xl overflow-hidden bg-[#08080A] shrink-0">
+                            <ProductImage
+                              src={existing?.photoUrl}
+                              alt={getFoodSlotLabel(slot, t)}
+                            />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="font-display text-sm font-bold text-white">
+                              {getFoodSlotLabel(slot, t)}
+                            </p>
+                            {existing ? (
+                              <p className="font-mono-num text-sm font-bold text-[#F4C462] mt-0.5">
+                                {formatMT(existing.price)}
+                              </p>
+                            ) : (
+                              <p className="text-xs text-white/40 mt-0.5">Não configurado</p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => openFoodSlotModal(slot)}
+                            className="flex-1 min-h-[40px] rounded-xl bg-[#FF5500] hover:bg-[#E04B00] text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                          >
+                            {existing ? <Edit3 className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                            {existing ? 'Editar' : 'Configurar'}
+                          </button>
+                          {existing && (
+                            <button
+                              onClick={() => toggleProductActive(existing)}
+                              className={`min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center ${
+                                existing.active
+                                  ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/40'
+                                  : 'bg-white/5 text-white/40 border border-white/10'
+                              }`}
+                            >
+                              <Power className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
 
-              {/* Categories Strip */}
-              <div className="space-y-2.5">
-                <h3 className="font-display text-sm font-bold text-white/70">
-                  Categorias ({categories.length})
-                </h3>
-                {categories.length === 0 ? (
-                  <p className="text-xs text-white/40">Sem categorias ainda</p>
+              {/* Drinks */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                    <Coffee className="w-4 h-4 text-[#0EA5E9]" />
+                    {t('drinks')} ({drinkProducts.length})
+                  </h2>
+                  <button
+                    onClick={openNewDrinkModal}
+                    className="min-h-[42px] px-4 rounded-xl bg-[#0EA5E9] hover:bg-[#0284C7] text-white text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <Plus className="w-4 h-4" />
+                    {t('drinks')}
+                  </button>
+                </div>
+
+                {drinkProducts.length === 0 ? (
+                  <p className="text-xs text-white/40">{t('noProducts')}</p>
                 ) : (
-                  <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar pb-1">
-                    {categories
-                      .slice()
-                      .sort((a, b) => a.order - b.order)
-                      .map((c) => (
-                        <div
-                          key={c.id}
-                          className="flex items-center gap-2.5 bg-[#121318] border border-white/10 rounded-xl p-2 pr-3 shrink-0"
-                        >
-                          {c.photoUrl && (
-                            <img
-                              src={c.photoUrl}
-                              alt={c.name}
-                              referrerPolicy="no-referrer"
-                              className="w-8 h-8 rounded-lg object-cover"
-                            />
-                          )}
-                          <span className="text-xs font-bold text-white">{c.name}</span>
-                          <span className="text-[11px] font-mono-num text-white/40">#{c.order}</span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {drinkProducts.map((p) => (
+                      <div
+                        key={p.id}
+                        className={`rounded-2xl bg-[#121318] border p-3.5 flex items-center gap-3 ${
+                          p.active ? 'border-white/10' : 'border-white/5 opacity-55'
+                        }`}
+                      >
+                        <div className="w-16 h-16 rounded-xl overflow-hidden bg-[#08080A] shrink-0">
+                          <ProductImage src={p.photoUrl} alt={p.name} />
                         </div>
-                      ))}
+                        <div className="flex-1 min-w-0">
+                          <p className="font-display text-sm font-bold text-white truncate">
+                            {p.name}
+                          </p>
+                          <p className="font-mono-num text-sm font-bold text-[#F4C462]">
+                            {formatMT(p.price)}
+                          </p>
+                          <p
+                            className={`font-mono-num text-xs ${
+                              p.stock < 5 ? 'text-red-400 font-bold' : 'text-white/55'
+                            }`}
+                          >
+                            {p.initialStock ? `${p.initialStock} -> ` : ''}
+                            {p.stock}
+                          </p>
+                        </div>
+                        <div className="flex flex-col gap-1.5 shrink-0">
+                          <button
+                            onClick={() => openEditProduct(p)}
+                            className="p-2 rounded-lg bg-white/5 text-white/70 hover:text-white"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => toggleProductActive(p)}
+                            className={`p-2 rounded-lg ${
+                              p.active ? 'bg-emerald-600/20 text-emerald-400' : 'bg-white/5 text-white/40'
+                            }`}
+                          >
+                            <Power className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteProduct(p)}
+                            className="p-2 rounded-lg bg-red-500/10 text-red-400"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
 
-              {/* Products Grid */}
+              {/* Combos */}
               <div className="space-y-3">
-                <h3 className="font-display text-sm font-bold text-white/70">
-                  Menu ({products.length})
-                </h3>
-                {products.length === 0 ? (
-                  <div className="rounded-2xl bg-[#121318] border border-white/10 py-14 text-center text-white/50 text-sm">
-                    Sem produtos ainda
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-[#F4C462]" />
+                    {t('combos')} ({comboProducts.length})
+                  </h2>
+                  <button
+                    onClick={openNewComboModal}
+                    className="min-h-[42px] px-4 rounded-xl bg-[#F4C462] hover:bg-[#E5B552] text-[#08080A] text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Combo
+                  </button>
+                </div>
+
+                {comboProducts.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {comboProducts.map((p) => (
+                      <div
+                        key={p.id}
+                        className={`rounded-2xl bg-[#121318] border p-3.5 flex items-center gap-3 ${
+                          p.active ? 'border-white/10' : 'border-white/5 opacity-55'
+                        }`}
+                      >
+                        <div className="w-16 h-16 rounded-xl overflow-hidden bg-[#08080A] shrink-0">
+                          <ProductImage src={p.photoUrl} alt={p.name} />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="font-display text-sm font-bold text-white truncate">
+                            {p.name}
+                          </p>
+                          <p className="font-mono-num text-sm font-bold text-[#F4C462]">
+                            {formatMT(p.price)}
+                          </p>
+                        </div>
+                        <div className="flex flex-col gap-1.5 shrink-0">
+                          <button
+                            onClick={() => openEditProduct(p)}
+                            className="p-2 rounded-lg bg-white/5 text-white/70 hover:text-white"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => toggleProductActive(p)}
+                            className={`p-2 rounded-lg ${
+                              p.active ? 'bg-emerald-600/20 text-emerald-400' : 'bg-white/5 text-white/40'
+                            }`}
+                          >
+                            <Power className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteProduct(p)}
+                            className="p-2 rounded-lg bg-red-500/10 text-red-400"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 2. STOCK DE FRANGO INTELIGENTE + BEBIDAS */}
+          {tab === 'stock' && (
+            <div className="space-y-6">
+              {/* Smart Chicken Stock Card */}
+              <div className="rounded-2xl bg-[#121318] border border-white/10 p-5 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
+                    <Flame className="w-5 h-5 text-[#FF5500]" />
+                    {t('chickensToday')}
+                  </h2>
+                  {chickenSaved && (
+                    <span className="text-xs font-bold text-emerald-400">{t('saved')}</span>
+                  )}
+                </div>
+
+                <form onSubmit={handleApplyMorningChickens} className="flex flex-wrap items-center gap-3">
+                  <input
+                    type="number"
+                    min={0}
+                    value={morningChickensInput}
+                    onChange={(e) => setMorningChickensInput(e.target.value)}
+                    placeholder="20"
+                    className="w-28 min-h-[48px] px-3.5 rounded-xl bg-[#08080A] border border-white/15 font-mono-num text-lg font-extrabold text-[#F4C462] text-center focus:outline-none focus:border-[#FF5500]"
+                  />
+                  <button
+                    type="submit"
+                    className="min-h-[48px] px-5 rounded-xl bg-[#FF5500] hover:bg-[#E04B00] text-white text-sm font-bold"
+                  >
+                    {t('apply')}
+                  </button>
+                  <span className="text-xs text-white/55">
+                    1 Frango = 4 Pedaços (2 Peitos + 2 Coxas)
+                  </span>
+                </form>
+
+                {/* Real-time Chicken Telemetry */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                  <div className="rounded-xl bg-[#08080A] border border-white/5 p-3">
+                    <p className="text-[11px] text-white/50">{t('chickensToday')}</p>
+                    <p className="font-mono-num text-xl font-extrabold text-white mt-0.5">
+                      {chickenStock.chickensToday}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-[#08080A] border border-white/5 p-3">
+                    <p className="text-[11px] text-white/50">{t('soldPieces')}</p>
+                    <p className="font-mono-num text-xl font-extrabold text-[#FF5500] mt-0.5">
+                      {chickenStock.soldPieces}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-[#08080A] border border-white/5 p-3">
+                    <p className="text-[11px] text-white/50">{t('remaining')}</p>
+                    <p className="font-mono-num text-xl font-extrabold text-[#F4C462] mt-0.5">
+                      {totalPiecesLeft}
+                    </p>
+                  </div>
+                  <div
+                    className={`rounded-xl bg-[#08080A] border p-3 ${
+                      chickenStock.peitosLeft <= 5 ? 'border-red-500/60' : 'border-white/5'
+                    }`}
+                  >
+                    <p className="text-[11px] text-white/50">{t('breast')}</p>
+                    <p
+                      className={`font-mono-num text-xl font-extrabold mt-0.5 ${
+                        chickenStock.peitosLeft <= 5 ? 'text-red-400' : 'text-emerald-400'
+                      }`}
+                    >
+                      {chickenStock.peitosLeft}
+                    </p>
+                  </div>
+                  <div
+                    className={`rounded-xl bg-[#08080A] border p-3 ${
+                      chickenStock.coxasLeft <= 5 ? 'border-red-500/60' : 'border-white/5'
+                    }`}
+                  >
+                    <p className="text-[11px] text-white/50">{t('thigh')}</p>
+                    <p
+                      className={`font-mono-num text-xl font-extrabold mt-0.5 ${
+                        chickenStock.coxasLeft <= 5 ? 'text-red-400' : 'text-emerald-400'
+                      }`}
+                    >
+                      {chickenStock.coxasLeft}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Manual Peito / Coxa adjustment */}
+                <div className="pt-2 border-t border-white/10 flex flex-wrap items-center gap-3">
+                  <span className="text-xs font-semibold text-white/60">{t('adjustCuts')}:</span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-white/70">{t('breast')}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={peitosDraft}
+                      onChange={(e) => setPeitosDraft(e.target.value)}
+                      className="w-20 min-h-[40px] px-2 rounded-xl bg-[#08080A] border border-white/15 font-mono-num text-sm text-center text-white"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-white/70">{t('thigh')}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={coxasDraft}
+                      onChange={(e) => setCoxasDraft(e.target.value)}
+                      className="w-20 min-h-[40px] px-2 rounded-xl bg-[#08080A] border border-white/15 font-mono-num text-sm text-center text-white"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleApplyManualParts}
+                    className="min-h-[40px] px-4 rounded-xl bg-[#0EA5E9] hover:bg-[#0284C7] text-white text-xs font-bold"
+                  >
+                    {t('save')}
+                  </button>
+                </div>
+              </div>
+
+              {/* Drinks Stock */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <h2 className="font-display text-lg font-bold text-white">{t('drinks')}</h2>
+                  <button
+                    onClick={handleSaveDrinkStockAll}
+                    className="min-h-[44px] px-5 rounded-xl bg-[#FF5500] hover:bg-[#E04B00] text-white text-xs font-bold flex items-center gap-2"
+                  >
+                    <Check className="w-4 h-4" />
+                    {stockSavedMsg ? t('saved') : t('save')}
+                  </button>
+                </div>
+
+                {drinkProducts.length === 0 ? (
+                  <div className="rounded-2xl bg-[#121318] border border-white/10 p-10 text-center text-sm text-white/50">
+                    {t('noProducts')}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {products.map((p) => {
-                      const cat = categories.find((c) => c.id === p.categoryId);
-                      const low = p.stock < 5;
+                  <div className="space-y-2.5">
+                    {drinkProducts.map((p) => {
+                      const val = stockDrafts[p.id] ?? p.stock;
+                      const isLow = val < 5;
                       return (
                         <div
                           key={p.id}
-                          className={`rounded-2xl bg-[#121318] border p-3.5 flex gap-3.5 items-center ${
-                            p.active ? 'border-white/10' : 'border-white/5 opacity-55'
+                          className={`rounded-2xl p-3.5 border flex flex-wrap items-center justify-between gap-3 ${
+                            isLow
+                              ? 'bg-red-950/25 border-red-500/50'
+                              : 'bg-[#121318] border-white/10'
                           }`}
                         >
-                          <div className="w-20 h-20 rounded-xl overflow-hidden bg-[#08080A] shrink-0">
-                            <ProductImage src={p.photoUrl} alt={p.name} />
-                          </div>
-                          <div className="flex-1 min-w-0 space-y-1">
-                            <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-12 h-12 rounded-xl overflow-hidden bg-[#08080A] shrink-0">
+                              <ProductImage src={p.photoUrl} alt={p.name} />
+                            </div>
+                            <div className="min-w-0">
                               <p className="font-display text-sm font-bold text-white truncate">
                                 {p.name}
                               </p>
-                              <button
-                                onClick={() => openEditProduct(p)}
-                                aria-label="Editar"
-                                className="p-1.5 rounded-lg text-white/50 hover:text-white hover:bg-white/10 shrink-0"
-                              >
-                                <Edit3 className="w-4 h-4" />
-                              </button>
-                            </div>
-                            <p className="text-xs text-white/50 truncate">
-                              {cat?.name || 'Sem categoria'}
-                              {p.isCombo ? ' · Combo' : ''}
-                            </p>
-                            <div className="flex items-center justify-between pt-1">
-                              <span className="font-mono-num text-sm font-bold text-[#F4C462]">
-                                {formatMT(p.price)}
-                              </span>
-                              <span
-                                className={`font-mono-num text-xs font-bold ${
-                                  low ? 'text-red-400' : 'text-white/60'
-                                }`}
-                              >
-                                Stock: {p.stock}
-                              </span>
+                              <p className="font-mono-num text-xs text-white/55">
+                                {p.initialStock ? `${p.initialStock} -> ` : ''}
+                                {p.stock}
+                              </p>
                             </div>
                           </div>
-                          <button
-                            onClick={() => toggleProductActive(p)}
-                            title={p.active ? 'Desativar' : 'Ativar'}
-                            className={`min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center font-bold text-xs shrink-0 transition-colors ${
-                              p.active
-                                ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/40'
-                                : 'bg-white/5 text-white/40 border border-white/10'
-                            }`}
-                          >
-                            <Power className="w-4 h-4" />
-                          </button>
+
+                          <div className="flex items-center gap-2">
+                            {[10, 20, 40].map((add) => (
+                              <button
+                                key={add}
+                                type="button"
+                                onClick={() =>
+                                  setStockDrafts((prev) => ({
+                                    ...prev,
+                                    [p.id]: (prev[p.id] ?? p.stock) + add,
+                                  }))
+                                }
+                                className="min-h-[40px] px-2.5 rounded-lg bg-white/5 hover:bg-white/10 font-mono-num text-xs font-bold text-white"
+                              >
+                                +{add}
+                              </button>
+                            ))}
+                            <input
+                              type="number"
+                              min={0}
+                              value={val}
+                              onChange={(e) =>
+                                setStockDrafts((prev) => ({
+                                  ...prev,
+                                  [p.id]: Math.max(0, Number(e.target.value)),
+                                }))
+                              }
+                              className="w-20 min-h-[40px] px-2.5 rounded-xl bg-[#08080A] border border-white/15 font-mono-num text-sm font-bold text-center text-[#F4C462] focus:outline-none focus:border-[#FF5500]"
+                            />
+                          </div>
                         </div>
                       );
                     })}
@@ -687,110 +1065,16 @@ export function OwnerView({
             </div>
           )}
 
-          {/* 2. STOCK MANHÃ */}
-          {tab === 'stock' && (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <h2 className="font-display text-lg font-bold text-white">Stock do Dia</h2>
-                  {lowStockCount > 0 && (
-                    <p className="text-xs text-red-400 flex items-center gap-1 mt-0.5">
-                      <AlertTriangle className="w-3.5 h-3.5" />
-                      {lowStockCount} com stock baixo (&lt; 5)
-                    </p>
-                  )}
-                </div>
-                <button
-                  onClick={handleSaveStockAll}
-                  className="min-h-[44px] px-5 rounded-xl bg-[#FF5500] hover:bg-[#E04B00] text-white text-xs font-bold flex items-center gap-2"
-                >
-                  <Check className="w-4 h-4" />
-                  {stockSavedMsg ? 'Guardado!' : 'Guardar Stock'}
-                </button>
-              </div>
-
-              {products.length === 0 ? (
-                <div className="rounded-2xl bg-[#121318] border border-white/10 p-12 text-center text-sm text-white/50">
-                  Sem produtos ainda
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {products.map((p) => {
-                    const val = stockDrafts[p.id] ?? p.stock;
-                    const isLow = val < 5;
-                    return (
-                      <div
-                        key={p.id}
-                        className={`rounded-2xl p-3.5 border flex flex-wrap items-center justify-between gap-3 ${
-                          isLow
-                            ? 'bg-red-950/25 border-red-500/50'
-                            : 'bg-[#121318] border-white/10'
-                        }`}
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-12 h-12 rounded-xl overflow-hidden bg-[#08080A] shrink-0">
-                            <ProductImage src={p.photoUrl} alt={p.name} />
-                          </div>
-                          <div className="min-w-0">
-                            <p className="font-display text-sm font-bold text-white truncate">
-                              {p.name}
-                            </p>
-                            {isLow && (
-                              <span className="text-xs text-red-400 font-semibold flex items-center gap-1">
-                                <AlertTriangle className="w-3 h-3" />
-                                Stock baixo
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          {[10, 20, 40].map((add) => (
-                            <button
-                              key={add}
-                              type="button"
-                              onClick={() =>
-                                setStockDrafts((prev) => ({
-                                  ...prev,
-                                  [p.id]: (prev[p.id] ?? p.stock) + add,
-                                }))
-                              }
-                              className="min-h-[40px] px-2.5 rounded-lg bg-white/5 hover:bg-white/10 font-mono-num text-xs font-bold text-white"
-                            >
-                              +{add}
-                            </button>
-                          ))}
-                          <input
-                            type="number"
-                            min={0}
-                            value={val}
-                            onChange={(e) =>
-                              setStockDrafts((prev) => ({
-                                ...prev,
-                                [p.id]: Math.max(0, Number(e.target.value)),
-                              }))
-                            }
-                            className="w-20 min-h-[40px] px-2.5 rounded-xl bg-[#08080A] border border-white/15 font-mono-num text-sm font-bold text-center text-[#F4C462] focus:outline-none focus:border-[#FF5500]"
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
           {/* 3. PEDIDOS & APROVAÇÃO CANCELAMENTO */}
           {tab === 'pedidos' && (
             <div className="space-y-4">
               <h2 className="font-display text-lg font-bold text-white">
-                Todos os Pedidos ({orders.length})
+                {t('orders')} ({orders.length})
               </h2>
 
               {orders.length === 0 ? (
                 <div className="rounded-2xl bg-[#121318] border border-white/10 p-12 text-center text-sm text-white/50">
-                  Sem pedidos ainda
+                  {t('noOrders')}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -818,6 +1102,8 @@ export function OwnerView({
                       <div className="text-xs text-white/55 flex flex-wrap gap-2">
                         <span className="font-mono-num">{formatTime(order.createdAt)}</span>
                         <span>·</span>
+                        <span>{order.createdByRole === 'cliente' ? t('online') : t('counter')}</span>
+                        <span>·</span>
                         <span>{order.paymentMethod}</span>
                         <span>·</span>
                         <span className="uppercase font-semibold text-[#0EA5E9]">
@@ -836,14 +1122,14 @@ export function OwnerView({
                       {order.cancelRequested && order.status !== 'cancelado' && (
                         <div className="rounded-xl bg-[#08080A] border border-red-500/40 p-3 space-y-2.5">
                           <p className="text-xs text-red-300 font-semibold">
-                            Pedido de Cancelamento ({order.cancelRequestBy}): {order.cancelRequestReason}
+                            {order.cancelRequestBy}: {order.cancelRequestReason}
                           </p>
                           <div className="flex gap-2">
                             <button
                               onClick={() =>
                                 approveOrderCancellation(
                                   order,
-                                  order.cancelRequestReason || 'Aprovado pelo Dono',
+                                  order.cancelRequestReason || 'Aprovado',
                                   currentUser
                                 )
                               }
@@ -853,9 +1139,7 @@ export function OwnerView({
                             </button>
                             <button
                               onClick={() =>
-                                updateDoc(doc(db, 'orders', order.id), {
-                                  cancelRequested: false,
-                                })
+                                updateDoc(doc(db, 'orders', order.id), { cancelRequested: false })
                               }
                               className="flex-1 min-h-[40px] rounded-xl bg-white/10 text-white text-xs font-bold"
                             >
@@ -867,7 +1151,7 @@ export function OwnerView({
 
                       {order.status === 'cancelado' && (
                         <p className="text-xs text-red-400">
-                          Cancelado por {order.cancelledBy} · {order.cancelReason}
+                          {order.cancelledBy} · {order.cancelReason}
                         </p>
                       )}
 
@@ -879,13 +1163,13 @@ export function OwnerView({
                               className="min-h-[40px] px-3 rounded-xl bg-[#0EA5E9]/15 text-[#0EA5E9] text-xs font-bold flex items-center gap-1.5"
                             >
                               <MessageCircle className="w-4 h-4" />
-                              Chat
+                              {t('chat')}
                             </button>
                             <button
                               onClick={() => setCancelOrderTarget(order)}
                               className="min-h-[40px] px-3 rounded-xl bg-red-500/10 text-red-400 text-xs font-bold ml-auto"
                             >
-                              Cancelar
+                              {t('cancel')}
                             </button>
                           </>
                         )}
@@ -901,62 +1185,73 @@ export function OwnerView({
           {tab === 'relatorios' && (
             <div className="space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="font-display text-lg font-bold text-white">Vendas de Hoje</h2>
+                <h2 className="font-display text-lg font-bold text-white">{t('reports')}</h2>
                 <button
                   onClick={handleCloseDay}
                   className="min-h-[46px] px-5 rounded-xl bg-[#F4C462] hover:bg-[#E5B552] text-[#08080A] text-xs font-extrabold flex items-center gap-2"
                 >
                   <CalendarCheck className="w-4 h-4" />
-                  Fechar Dia
+                  {t('closeDay')}
                 </button>
               </div>
 
-              {/* KPI Strip */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              {/* Sales Summary + Balcão vs Online */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
                 <div className="rounded-2xl bg-[#121318] border border-white/10 p-4">
-                  <p className="text-xs text-white/50">Total Hoje</p>
-                  <p className="font-mono-num text-xl font-extrabold text-[#F4C462] mt-1">
+                  <p className="text-[11px] text-white/50">{t('total')}</p>
+                  <p className="font-mono-num text-lg font-extrabold text-[#F4C462] mt-1">
                     {formatMT(todayStats.totalRevenue)}
                   </p>
                 </div>
                 <div className="rounded-2xl bg-[#121318] border border-white/10 p-4">
-                  <p className="text-xs text-white/50">Pedidos Pagos</p>
-                  <p className="font-mono-num text-xl font-extrabold text-white mt-1">
+                  <p className="text-[11px] text-white/50">{t('orders')}</p>
+                  <p className="font-mono-num text-lg font-extrabold text-white mt-1">
                     {todayStats.totalOrders}
                   </p>
                 </div>
                 <div className="rounded-2xl bg-[#121318] border border-white/10 p-4">
-                  <p className="text-xs text-white/50">Dinheiro</p>
-                  <p className="font-mono-num text-lg font-bold text-emerald-400 mt-1">
+                  <p className="text-[11px] text-white/50">{t('counter')}</p>
+                  <p className="font-mono-num text-base font-bold text-[#FF5500] mt-1">
+                    {formatMT(todayStats.counterRevenue)}
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-[#121318] border border-white/10 p-4">
+                  <p className="text-[11px] text-white/50">{t('online')}</p>
+                  <p className="font-mono-num text-base font-bold text-[#0EA5E9] mt-1">
+                    {formatMT(todayStats.onlineRevenue)}
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-[#121318] border border-white/10 p-4">
+                  <p className="text-[11px] text-white/50">{t('cash')}</p>
+                  <p className="font-mono-num text-base font-bold text-emerald-400 mt-1">
                     {formatMT(todayStats.byMethod.Dinheiro)}
                   </p>
                 </div>
                 <div className="rounded-2xl bg-[#121318] border border-white/10 p-4">
-                  <p className="text-xs text-white/50">M-Pesa</p>
-                  <p className="font-mono-num text-lg font-bold text-[#FF5500] mt-1">
+                  <p className="text-[11px] text-white/50">M-Pesa</p>
+                  <p className="font-mono-num text-base font-bold text-[#FF5500] mt-1">
                     {formatMT(todayStats.byMethod['M-Pesa'])}
                   </p>
                 </div>
                 <div className="rounded-2xl bg-[#121318] border border-white/10 p-4">
-                  <p className="text-xs text-white/50">e-Mola</p>
-                  <p className="font-mono-num text-lg font-bold text-[#0EA5E9] mt-1">
+                  <p className="text-[11px] text-white/50">e-Mola</p>
+                  <p className="font-mono-num text-base font-bold text-[#0EA5E9] mt-1">
                     {formatMT(todayStats.byMethod['e-Mola'])}
                   </p>
                 </div>
                 <div className="rounded-2xl bg-[#121318] border border-white/10 p-4">
-                  <p className="text-xs text-white/50">mKesh</p>
-                  <p className="font-mono-num text-lg font-bold text-white mt-1">
+                  <p className="text-[11px] text-white/50">mKesh</p>
+                  <p className="font-mono-num text-base font-bold text-white mt-1">
                     {formatMT(todayStats.byMethod.mKesh)}
                   </p>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                {/* Top Selling Products */}
                 <div className="rounded-2xl bg-[#121318] border border-white/10 p-5 space-y-3">
                   <h3 className="font-display text-sm font-bold text-white">Mais Vendidos Hoje</h3>
                   {todayStats.topProducts.length === 0 ? (
-                    <p className="text-xs text-white/40">Sem vendas hoje</p>
+                    <p className="text-xs text-white/40">{t('noOrders')}</p>
                   ) : (
                     <div className="space-y-2">
                       {todayStats.topProducts.slice(0, 8).map((item, i) => (
@@ -977,13 +1272,12 @@ export function OwnerView({
                   )}
                 </div>
 
-                {/* Cancelled Orders Audit (Never deleted) */}
                 <div className="rounded-2xl bg-[#121318] border border-white/10 p-5 space-y-3">
                   <h3 className="font-display text-sm font-bold text-red-400">
-                    Cancelados ({todayStats.allCancelled.length})
+                    {t('cancelled')} ({todayStats.allCancelled.length})
                   </h3>
                   {todayStats.allCancelled.length === 0 ? (
-                    <p className="text-xs text-white/40">Nenhum cancelado</p>
+                    <p className="text-xs text-white/40">—</p>
                   ) : (
                     <div className="space-y-2 max-h-64 overflow-y-auto">
                       {todayStats.allCancelled.map((o) => (
@@ -997,8 +1291,8 @@ export function OwnerView({
                               {o.cancelledAt ? formatTime(o.cancelledAt) : formatTime(o.createdAt)}
                             </span>
                           </div>
-                          <p className="text-white/80">Por: {o.cancelledBy || '—'}</p>
-                          <p className="text-red-400">Motivo: {o.cancelReason || '—'}</p>
+                          <p className="text-white/80">{o.cancelledBy || '—'}</p>
+                          <p className="text-red-400">{o.cancelReason || '—'}</p>
                         </div>
                       ))}
                     </div>
@@ -1006,11 +1300,10 @@ export function OwnerView({
                 </div>
               </div>
 
-              {/* Daily Closes History */}
               <div className="rounded-2xl bg-[#121318] border border-white/10 p-5 space-y-3">
                 <h3 className="font-display text-sm font-bold text-white">Fechos do Dia</h3>
                 {dailyCloses.length === 0 ? (
-                  <p className="text-xs text-white/40">Sem fechos registados</p>
+                  <p className="text-xs text-white/40">—</p>
                 ) : (
                   <div className="space-y-2">
                     {dailyCloses.map((dc) => (
@@ -1023,7 +1316,7 @@ export function OwnerView({
                           <span className="text-white/40 mx-2">·</span>
                           <span className="text-white/70">{dc.totalOrders} pedidos</span>
                           <span className="text-white/40 mx-2">·</span>
-                          <span className="text-white/50">Por {dc.closedBy}</span>
+                          <span className="text-white/50">{dc.closedBy}</span>
                         </div>
                         <span className="font-mono-num text-sm font-extrabold text-[#F4C462]">
                           {formatMT(dc.totalRevenue)}
@@ -1039,7 +1332,6 @@ export function OwnerView({
           {/* 5. EQUIPA & UTILIZADORES */}
           {tab === 'equipa' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              {/* Create Balcão / Cozinha */}
               <div className="lg:col-span-5 rounded-2xl bg-[#121318] border border-white/10 p-5 space-y-4 h-fit">
                 <h3 className="font-display text-base font-bold text-white">Criar Conta Equipa</h3>
                 <form onSubmit={handleCreateStaff} className="space-y-3">
@@ -1053,7 +1345,7 @@ export function OwnerView({
                           : 'bg-[#08080A] border-white/10 text-white/70'
                       }`}
                     >
-                      Balcão
+                      {t('counter')}
                     </button>
                     <button
                       type="button"
@@ -1064,7 +1356,7 @@ export function OwnerView({
                           : 'bg-[#08080A] border-white/10 text-white/70'
                       }`}
                     >
-                      Cozinha
+                      {t('kitchen')}
                     </button>
                   </div>
 
@@ -1074,15 +1366,15 @@ export function OwnerView({
                     value={staffName}
                     onChange={(e) => setStaffName(e.target.value)}
                     placeholder="Nome"
-                    className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white focus:outline-none focus:border-[#FF5500]"
+                    className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white"
                   />
                   <input
                     type="email"
                     required
                     value={staffEmail}
                     onChange={(e) => setStaffEmail(e.target.value)}
-                    placeholder="Email (ex: balcao1@tofo.mz)"
-                    className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white focus:outline-none focus:border-[#FF5500]"
+                    placeholder="Email"
+                    className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white"
                   />
                   <input
                     type="password"
@@ -1091,7 +1383,7 @@ export function OwnerView({
                     value={staffPass}
                     onChange={(e) => setStaffPass(e.target.value)}
                     placeholder="Senha (mín. 6)"
-                    className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white focus:outline-none focus:border-[#FF5500]"
+                    className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white"
                   />
 
                   {staffError && <p className="text-xs text-red-400">{staffError}</p>}
@@ -1101,12 +1393,11 @@ export function OwnerView({
                     disabled={staffLoading}
                     className="w-full min-h-[48px] rounded-xl bg-[#FF5500] hover:bg-[#E04B00] text-white font-bold text-sm"
                   >
-                    {staffLoading ? 'A criar...' : 'Criar Conta'}
+                    {staffLoading ? '...' : t('register')}
                   </button>
                 </form>
               </div>
 
-              {/* Users List + Who Did What */}
               <div className="lg:col-span-7 space-y-5">
                 <div className="rounded-2xl bg-[#121318] border border-white/10 p-5 space-y-3">
                   <h3 className="font-display text-base font-bold text-white">
@@ -1152,9 +1443,9 @@ export function OwnerView({
                 </div>
 
                 <div className="rounded-2xl bg-[#121318] border border-white/10 p-5 space-y-3">
-                  <h3 className="font-display text-base font-bold text-white">Quem Fez o Quê</h3>
+                  <h3 className="font-display text-base font-bold text-white">Registo</h3>
                   {auditLogs.length === 0 ? (
-                    <p className="text-xs text-white/40">Sem ações ainda</p>
+                    <p className="text-xs text-white/40">—</p>
                   ) : (
                     <div className="space-y-2 max-h-64 overflow-y-auto">
                       {auditLogs.map((log) => (
@@ -1180,10 +1471,9 @@ export function OwnerView({
             </div>
           )}
 
-          {/* 6. CONFIGURAÇÕES (RESTAURANTE + PAGAMENTOS + ENTREGA) */}
+          {/* 6. CONFIGURAÇÕES */}
           {tab === 'config' && (
             <form onSubmit={handleSaveSettings} className="space-y-6 max-w-4xl">
-              {/* Brand & Beach Photos */}
               <div className="rounded-2xl bg-[#121318] border border-white/10 p-5 space-y-4">
                 <h3 className="font-display text-base font-bold text-white">Restaurante</h3>
 
@@ -1194,7 +1484,7 @@ export function OwnerView({
                       <BrandLogo logoUrl={cfg.logoUrl} name={cfg.restaurantName} size="lg" />
                       <label className="min-h-[44px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white flex items-center gap-2 cursor-pointer">
                         <Upload className="w-4 h-4" />
-                        {cfgUploading === 'logo' ? 'A enviar...' : 'Enviar Logo'}
+                        {cfgUploading === 'logo' ? '...' : 'Logo'}
                         <input
                           type="file"
                           accept="image/*"
@@ -1206,24 +1496,20 @@ export function OwnerView({
                   </div>
 
                   <div>
-                    <label className="text-xs text-white/60 block mb-1.5">Foto Capa Praia</label>
+                    <label className="text-xs text-white/60 block mb-1.5">Foto Praia</label>
                     <div className="flex items-center gap-3">
                       <div className="w-24 h-16 rounded-xl overflow-hidden bg-[#08080A] border border-white/10 shrink-0">
                         {cfg.coverUrl ? (
-                          <img
-                            src={cfg.coverUrl}
-                            alt="Capa"
-                            className="w-full h-full object-cover"
-                          />
+                          <img src={cfg.coverUrl} alt="Capa" className="w-full h-full object-cover" />
                         ) : (
                           <div className="w-full h-full flex items-center justify-center text-white/25 text-xs">
-                            Sem foto
+                            —
                           </div>
                         )}
                       </div>
                       <label className="min-h-[44px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white flex items-center gap-2 cursor-pointer">
                         <Upload className="w-4 h-4" />
-                        {cfgUploading === 'cover' ? 'A enviar...' : 'Enviar Capa'}
+                        {cfgUploading === 'cover' ? '...' : 'Capa'}
                         <input
                           type="file"
                           accept="image/*"
@@ -1240,38 +1526,35 @@ export function OwnerView({
                     type="text"
                     value={cfg.restaurantName}
                     onChange={(e) => setCfg({ ...cfg, restaurantName: e.target.value })}
-                    placeholder="Nome do Restaurante"
+                    placeholder="Nome"
                     className="min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white"
                   />
                   <input
                     type="text"
                     value={cfg.location}
                     onChange={(e) => setCfg({ ...cfg, location: e.target.value })}
-                    placeholder="Localização (ex: Praia do Tofo, Inhambane)"
+                    placeholder="Praia do Tofo, Inhambane"
                     className="min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white"
                   />
                   <input
                     type="text"
                     value={cfg.whatsapp}
                     onChange={(e) => setCfg({ ...cfg, whatsapp: e.target.value })}
-                    placeholder="WhatsApp (ex: 258841234567)"
+                    placeholder="WhatsApp (25884...)"
                     className="min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white font-mono-num"
                   />
                   <input
                     type="text"
                     value={cfg.openingHours}
                     onChange={(e) => setCfg({ ...cfg, openingHours: e.target.value })}
-                    placeholder="Horário (ex: 10h - 22h)"
+                    placeholder="Horário (10h - 22h)"
                     className="min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white"
                   />
                 </div>
               </div>
 
-              {/* Payment Accounts */}
               <div className="rounded-2xl bg-[#121318] border border-white/10 p-5 space-y-4">
-                <h3 className="font-display text-base font-bold text-white">
-                  Contas de Pagamento
-                </h3>
+                <h3 className="font-display text-base font-bold text-white">{t('payment')}</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <input
                     type="text"
@@ -1318,22 +1601,21 @@ export function OwnerView({
                 </div>
               </div>
 
-              {/* Delivery Zones */}
               <div className="rounded-2xl bg-[#121318] border border-white/10 p-5 space-y-4">
-                <h3 className="font-display text-base font-bold text-white">Taxas de Entrega</h3>
+                <h3 className="font-display text-base font-bold text-white">{t('delivery')}</h3>
                 <div className="flex flex-wrap gap-2">
                   <input
                     type="text"
                     value={newZoneName}
                     onChange={(e) => setNewZoneName(e.target.value)}
-                    placeholder="Zona (ex: Tofo, Inhambane)"
+                    placeholder="Zona (Tofo, Inhambane)"
                     className="flex-1 min-w-[160px] min-h-[44px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white"
                   />
                   <input
                     type="number"
                     value={newZonePrice}
                     onChange={(e) => setNewZonePrice(e.target.value)}
-                    placeholder="Taxa MT"
+                    placeholder="MT"
                     className="w-28 min-h-[44px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white font-mono-num"
                   />
                   <button
@@ -1382,72 +1664,14 @@ export function OwnerView({
                 className="min-h-[50px] px-8 rounded-2xl bg-[#FF5500] hover:bg-[#E04B00] text-white font-bold text-sm flex items-center gap-2"
               >
                 <Check className="w-5 h-5" />
-                {cfgSaved ? 'Guardado!' : 'Guardar Tudo'}
+                {cfgSaved ? t('saved') : t('save')}
               </button>
             </form>
           )}
         </main>
       )}
 
-      {/* Modal: + Categoria */}
-      {catModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <form
-            onSubmit={handleSaveCategory}
-            className="w-full max-w-sm bg-[#121318] border border-white/10 rounded-2xl p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="font-display text-base font-bold text-white">Nova Categoria</h3>
-              <button type="button" onClick={() => setCatModalOpen(false)}>
-                <X className="w-5 h-5 text-white/50" />
-              </button>
-            </div>
-            <input
-              type="text"
-              required
-              value={catName}
-              onChange={(e) => setCatName(e.target.value)}
-              placeholder="Nome (ex: Frangos, Bebidas)"
-              className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white"
-            />
-            <input
-              type="number"
-              value={catOrder}
-              onChange={(e) => setCatOrder(Number(e.target.value))}
-              placeholder="Ordem"
-              className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white font-mono-num"
-            />
-            <div className="flex items-center gap-3">
-              {catPhotoUrl && (
-                <img
-                  src={catPhotoUrl}
-                  alt="Preview"
-                  className="w-12 h-12 rounded-xl object-cover"
-                />
-              )}
-              <label className="flex-1 min-h-[44px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white flex items-center justify-center gap-2 cursor-pointer">
-                <Upload className="w-4 h-4" />
-                {catUploading ? 'A comprimir...' : 'Escolher Foto'}
-                <input
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={handleUploadCategoryPhoto}
-                />
-              </label>
-            </div>
-            <button
-              type="submit"
-              disabled={catUploading}
-              className="w-full min-h-[48px] rounded-xl bg-[#0EA5E9] text-white font-bold text-sm"
-            >
-              Guardar Categoria
-            </button>
-          </form>
-        </div>
-      )}
-
-      {/* Modal: + Produto / Bebida / Combo */}
+      {/* Modal: Configurar Prato Frango / Nova Bebida / Novo Combo */}
       {prodModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <form
@@ -1456,7 +1680,11 @@ export function OwnerView({
           >
             <div className="flex items-center justify-between">
               <h3 className="font-display text-base font-bold text-white">
-                {editingProdId ? 'Editar Produto' : prodIsCombo ? 'Novo Combo' : 'Novo Produto'}
+                {prodSection === 'comida'
+                  ? getFoodSlotLabel(prodFoodSlot, t)
+                  : prodSection === 'bebida'
+                    ? t('drinks')
+                    : t('combos')}
               </h3>
               <button type="button" onClick={() => setProdModalOpen(false)}>
                 <X className="w-5 h-5 text-white/50" />
@@ -1469,7 +1697,7 @@ export function OwnerView({
               </div>
               <label className="flex-1 min-h-[46px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white flex items-center justify-center gap-2 cursor-pointer">
                 <Upload className="w-4 h-4" />
-                {prodUploading ? 'A comprimir...' : 'Foto Real'}
+                {prodUploading ? '...' : 'Foto Real'}
                 <input
                   type="file"
                   accept="image/*"
@@ -1484,7 +1712,7 @@ export function OwnerView({
               required
               value={prodName}
               onChange={(e) => setProdName(e.target.value)}
-              placeholder={prodIsCombo ? 'Nome (ex: Completo + Coca)' : 'Nome do Prato / Bebida'}
+              placeholder="Nome"
               className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white"
             />
 
@@ -1498,29 +1726,18 @@ export function OwnerView({
                 placeholder="Preço (MT)"
                 className="min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white font-mono-num"
               />
-              <input
-                type="number"
-                required
-                min={0}
-                value={prodStock}
-                onChange={(e) => setProdStock(e.target.value)}
-                placeholder="Stock"
-                className="min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white font-mono-num"
-              />
+              {prodSection === 'bebida' && (
+                <input
+                  type="number"
+                  required
+                  min={0}
+                  value={prodStock}
+                  onChange={(e) => setProdStock(e.target.value)}
+                  placeholder="Stock"
+                  className="min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white font-mono-num"
+                />
+              )}
             </div>
-
-            <select
-              value={prodCatId}
-              onChange={(e) => setProdCatId(e.target.value)}
-              className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white"
-            >
-              <option value="">Sem categoria</option>
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
 
             <input
               type="text"
@@ -1530,45 +1747,51 @@ export function OwnerView({
               className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white"
             />
 
-            <label className="flex items-center gap-2 text-xs font-semibold text-white/80 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={prodIsCombo}
-                onChange={(e) => setProdIsCombo(e.target.checked)}
-                className="rounded"
-              />
-              É um Combo
-            </label>
-
-            {prodIsCombo && products.length > 0 && (
-              <div className="rounded-xl bg-[#08080A] border border-white/10 p-3 space-y-2 max-h-36 overflow-y-auto">
-                <p className="text-[11px] text-white/50">Itens do Combo:</p>
-                {products
-                  .filter((x) => !x.isCombo)
-                  .map((item) => {
-                    const checked = prodComboItems.some((c) => c.productId === item.id);
-                    return (
-                      <label key={item.id} className="flex items-center gap-2 text-xs text-white">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              setProdComboItems((prev) => [
-                                ...prev,
-                                { productId: item.id, name: item.name, qty: 1 },
-                              ]);
-                            } else {
-                              setProdComboItems((prev) =>
-                                prev.filter((c) => c.productId !== item.id)
-                              );
-                            }
-                          }}
-                        />
-                        {item.name}
-                      </label>
-                    );
-                  })}
+            {prodSection === 'combo' && (
+              <div className="rounded-xl bg-[#08080A] border border-white/10 p-3 space-y-3">
+                <div>
+                  <label className="text-[11px] text-white/60 block mb-1">Frango no Combo:</label>
+                  <select
+                    value={comboIncludeCut}
+                    onChange={(e) => setComboIncludeCut(e.target.value as ChickenCut | '')}
+                    className="w-full min-h-[40px] px-3 rounded-lg bg-[#121318] border border-white/10 text-xs text-white"
+                  >
+                    <option value="">Sem frango</option>
+                    <option value="completo">Frango Completo (2 Peitos + 2 Coxas)</option>
+                    <option value="misto">Meio Frango (1 Peito + 1 Coxa)</option>
+                    <option value="peito">1 Peça (Peito)</option>
+                    <option value="coxa">1 Peça (Coxa)</option>
+                  </select>
+                </div>
+                {drinkProducts.length > 0 && (
+                  <div className="space-y-1.5 max-h-28 overflow-y-auto">
+                    <p className="text-[11px] text-white/60">Bebidas no Combo:</p>
+                    {drinkProducts.map((d) => {
+                      const checked = prodComboItems.some((c) => c.productId === d.id);
+                      return (
+                        <label key={d.id} className="flex items-center gap-2 text-xs text-white">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setProdComboItems((prev) => [
+                                  ...prev,
+                                  { productId: d.id, name: d.name, qty: 1 },
+                                ]);
+                              } else {
+                                setProdComboItems((prev) =>
+                                  prev.filter((c) => c.productId !== d.id)
+                                );
+                              }
+                            }}
+                          />
+                          {d.name}
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1577,24 +1800,23 @@ export function OwnerView({
               disabled={prodUploading || prodSaving}
               className="w-full min-h-[48px] rounded-xl bg-[#FF5500] hover:bg-[#E04B00] text-white font-bold text-sm"
             >
-              {prodSaving ? 'A guardar...' : 'Guardar'}
+              {prodSaving ? '...' : t('save')}
             </button>
           </form>
         </div>
       )}
 
-      {/* Owner Direct Cancel Modal */}
       {cancelOrderTarget && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#121318] border border-white/10 rounded-2xl p-5 space-y-4">
             <h3 className="font-display text-base font-bold text-white">
-              Cancelar {cancelOrderTarget.orderNumber}
+              {t('cancel')} {cancelOrderTarget.orderNumber}
             </h3>
             <input
               type="text"
               value={cancelReasonText}
               onChange={(e) => setCancelReasonText(e.target.value)}
-              placeholder="Motivo do cancelamento"
+              placeholder={t('reasonPlaceholder')}
               className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white"
             />
             <div className="flex gap-2">
@@ -1605,7 +1827,7 @@ export function OwnerView({
                 }}
                 className="flex-1 min-h-[44px] rounded-xl bg-white/5 text-white text-xs font-bold"
               >
-                Voltar
+                {t('back')}
               </button>
               <button
                 disabled={!cancelReasonText.trim()}
@@ -1620,14 +1842,13 @@ export function OwnerView({
                 }}
                 className="flex-1 min-h-[44px] rounded-xl bg-red-600 disabled:opacity-40 text-white text-xs font-bold"
               >
-                Confirmar Cancelar
+                {t('cancel')}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Chat Drawer */}
       {chatOrder && (
         <ChatDrawer
           order={chatOrder}

@@ -6,6 +6,7 @@ import {
   loginStaffOrOwner,
   registerTeamAccount,
 } from '../lib/backend';
+import { LangSwitchButton, useLang } from '../lib/i18n';
 import { RestaurantSettings, UserProfile } from '../types';
 import { BrandLogo } from './BrandVisuals';
 
@@ -22,6 +23,7 @@ export function AuthView({
   onBackToMenu,
   initialMode = 'cliente',
 }: AuthViewProps) {
+  const { t } = useLang();
   const [mode, setMode] = useState<'cliente' | 'equipa'>(initialMode);
   const [subTab, setSubTab] = useState<'entrar' | 'registar'>('entrar');
   const [name, setName] = useState('');
@@ -90,26 +92,29 @@ export function AuthView({
   return (
     <div className="min-h-screen bg-[#08080A] text-[#F5F5F0] flex flex-col items-center justify-center p-4">
       <div className="w-full max-w-md bg-[#121318] border border-white/10 rounded-3xl p-6 shadow-2xl">
-        <div className="flex items-center justify-between mb-6">
-          <div className="flex items-center gap-3">
+        <div className="flex items-center justify-between gap-2 mb-6">
+          <div className="flex items-center gap-3 min-w-0">
             <BrandLogo logoUrl={settings.logoUrl} name={settings.restaurantName} size="md" />
-            <div>
-              <h1 className="font-display text-lg font-bold text-white leading-tight">
+            <div className="min-w-0">
+              <h1 className="font-display text-base sm:text-lg font-bold text-white leading-tight truncate">
                 {settings.restaurantName || 'Piri Piri Chicken Tofo'}
               </h1>
-              <p className="text-xs text-[#F4C462]">{settings.location}</p>
+              <p className="text-xs text-[#F4C462] truncate">{settings.location}</p>
             </div>
           </div>
-          {onBackToMenu && (
-            <button
-              type="button"
-              onClick={onBackToMenu}
-              className="min-h-[44px] px-3 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-medium text-white/80 flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              Menu
-            </button>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            <LangSwitchButton />
+            {onBackToMenu && (
+              <button
+                type="button"
+                onClick={onBackToMenu}
+                className="min-h-[40px] px-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-medium text-white/80 flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                {t('menu')}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* 2 Tabs: Cliente | Equipa */}
@@ -127,7 +132,7 @@ export function AuthView({
             }`}
           >
             <Flame className="w-4 h-4" />
-            Cliente
+            {t('client')}
           </button>
           <button
             type="button"
@@ -142,11 +147,11 @@ export function AuthView({
             }`}
           >
             <ShieldCheck className="w-4 h-4" />
-            Equipa
+            {t('team')}
           </button>
         </div>
 
-        {/* Sub-tabs: Entrar | Criar Conta (for BOTH Cliente and Equipa) */}
+        {/* Sub-tabs: Entrar | Criar Conta */}
         <div className="grid grid-cols-2 gap-2 mb-5">
           <button
             type="button"
@@ -162,7 +167,7 @@ export function AuthView({
                 : 'border-white/10 text-white/60 hover:text-white'
             }`}
           >
-            Entrar
+            {t('login')}
           </button>
           <button
             type="button"
@@ -178,7 +183,7 @@ export function AuthView({
                 : 'border-white/10 text-white/60 hover:text-white'
             }`}
           >
-            Criar Conta
+            {t('register')}
           </button>
         </div>
 
@@ -191,7 +196,7 @@ export function AuthView({
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Teu Nome"
+                placeholder={t('yourName')}
                 className="w-full min-h-[48px] pl-10 pr-4 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white placeholder:text-white/40 focus:outline-none focus:border-[#FF5500]"
               />
             </div>
@@ -205,7 +210,7 @@ export function AuthView({
                 required
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                placeholder="Telefone (ex: 841234567)"
+                placeholder={t('phone')}
                 className="w-full min-h-[48px] pl-10 pr-4 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white placeholder:text-white/40 focus:outline-none focus:border-[#FF5500] font-mono-num"
               />
             </div>
@@ -220,7 +225,7 @@ export function AuthView({
                   setEmail(e.target.value);
                   setError('');
                 }}
-                placeholder="Email"
+                placeholder={t('email')}
                 className="w-full min-h-[48px] pl-10 pr-4 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white placeholder:text-white/40 focus:outline-none focus:border-[#0EA5E9]"
               />
             </div>
@@ -234,7 +239,7 @@ export function AuthView({
               minLength={6}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Senha (mín. 6)"
+              placeholder={t('password')}
               className="w-full min-h-[48px] pl-10 pr-4 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white placeholder:text-white/40 focus:outline-none focus:border-[#FF5500]"
             />
           </div>
@@ -248,7 +253,7 @@ export function AuthView({
                 minLength={6}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="Confirmar Senha"
+                placeholder={t('confirmPassword')}
                 className="w-full min-h-[48px] pl-10 pr-4 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white placeholder:text-white/40 focus:outline-none focus:border-[#0EA5E9]"
               />
             </div>
@@ -267,11 +272,7 @@ export function AuthView({
               mode === 'cliente' ? 'bg-[#FF5500] hover:bg-[#E04B00]' : 'bg-[#0EA5E9] hover:bg-[#0284C7]'
             }`}
           >
-            {loading
-              ? 'A processar...'
-              : subTab === 'registar'
-                ? 'Criar Conta'
-                : 'Entrar'}
+            {loading ? '...' : subTab === 'registar' ? t('register') : t('login')}
           </button>
         </form>
       </div>

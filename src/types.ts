@@ -1,4 +1,5 @@
 export type UserRole = 'dono' | 'balcao' | 'cozinha' | 'cliente';
+export type AppLang = 'pt' | 'en';
 
 export type OrderStatus =
   | 'aguardando_pagamento'
@@ -15,6 +16,20 @@ export type PaymentStatus = 'pendente' | 'confirmar' | 'pago' | 'expirado';
 
 export type OrderType = 'mesa' | 'levar' | 'entrega';
 
+export type ProductSection = 'comida' | 'bebida' | 'combo';
+export type FoodSlot = '1_peca' | 'meio' | 'completo';
+export type ChickenCut = 'peito' | 'coxa' | '2peito' | '2coxa' | 'misto' | 'completo';
+
+export interface ChickenStock {
+  chickensToday: number;
+  initialPeitos: number;
+  initialCoxas: number;
+  peitosLeft: number;
+  coxasLeft: number;
+  soldPieces: number;
+  updatedAt: number;
+}
+
 export interface Category {
   id: string;
   name: string;
@@ -28,6 +43,7 @@ export interface ComboItem {
   productId: string;
   name: string;
   qty: number;
+  chickenCut?: ChickenCut;
 }
 
 export interface Product {
@@ -35,10 +51,14 @@ export interface Product {
   name: string;
   price: number;
   categoryId: string;
+  section: ProductSection;
+  foodSlot?: FoodSlot;
   photoUrl: string;
   description: string;
   stock: number;
+  initialStock?: number;
   active: boolean;
+  tempSoldOut?: boolean;
   isCombo?: boolean;
   comboItems?: ComboItem[];
   createdAt: number;
@@ -50,6 +70,9 @@ export interface OrderItem {
   price: number;
   qty: number;
   photoUrl?: string;
+  chickenCut?: ChickenCut;
+  section?: ProductSection;
+  comboItems?: ComboItem[];
 }
 
 export interface Order {

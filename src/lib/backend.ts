@@ -14,6 +14,7 @@ import {
   setDoc,
   addDoc,
   updateDoc,
+  deleteDoc,
   getDoc,
   getDocs,
   runTransaction,
@@ -26,6 +27,8 @@ import {
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import {
+  ChickenCut,
+  ChickenStock,
   Order,
   OrderItem,
   OrderType,
@@ -299,6 +302,110 @@ export async function createStaffAccount(
   return profile;
 }
 
+export const DEFAULT_CHICKEN_STOCK: ChickenStock = {
+  chickensToday: 0,
+  initialPeitos: 0,
+  initialCoxas: 0,
+  peitosLeft: 0,
+  coxasLeft: 0,
+  soldPieces: 0,
+  updatedAt: 0,
+};
+
+export function getCutRequirements(cut: ChickenCut, qty = 1): { peitos: number; coxas: number } {
+  switch (cut) {
+    case 'peito':
+      return { peitos: 1 * qty, coxas: 0 };
+    case 'coxa':
+      return { peitos: 0, coxas: 1 * qty };
+    case '2peito':
+      return { peitos: 2 * qty, coxas: 0 };
+    case '2coxa':
+      return { peitos: 0, coxas: 2 * qty };
+    case 'misto':
+      return { peitos: 1 * qty, coxas: 1 * qty };
+    case 'completo':
+      return { peitos: 2 * qty, coxas: 2 * qty };
+  }
+}
+
+export function calculateOrderResourceNeeds(items: OrderItem[]): {
+  peitos: number;
+  coxas: number;
+  productDeductions: Record<string, number>;
+} {
+  let peitos = 0;
+  let coxas = 0;
+  const productDeductions: Record<string, number> = {};
+
+  for (const item of items) {
+    if (item.chickenCut) {
+      const req = getCutRequirements(item.chickenCut, item.qty);
+      peitos += req.peitos;
+      coxas += req.coxas;
+    } else if (item.comboItems && item.comboItems.length > 0) {
+      for (const sub of item.comboItems) {
+        if (sub.chickenCut) {
+          const req = getCutRequirements(sub.chickenCut, sub.qty * item.qty);
+          peitos += req.peitos;
+          coxas += req.coxas;
+        } else {
+          productDeductions[sub.productId] =
+            (productDeductions[sub.productId] || 0) + sub.qty * item.qty;
+        }
+      }
+    } else if (item.section !== 'comida') {
+      productDeductions[item.productId] = (productDeductions[item.productId] || 0) + item.qty;
+    }
+  }
+
+  return { peitos, coxas, productDeductions };
+}
+
+export async function setMorningChickens(
+  chickensCount: number,
+  actor: UserProfile
+): Promise<void> {
+  const safeCount = Math.max(0, Math.round(chickensCount));
+  const peitos = safeCount * 2;
+  const coxas = safeCount * 2;
+  await setDoc(doc(db, 'settings', 'chickenStock'), {
+    chickensToday: safeCount,
+    initialPeitos: peitos,
+    initialCoxas: coxas,
+    peitosLeft: peitos,
+    coxasLeft: coxas,
+    soldPieces: 0,
+    updatedAt: Date.now(),
+  } as ChickenStock);
+  await logAudit(
+    'Lançar Frangos',
+    actor,
+    `${safeCount} frangos (${peitos} Peitos + ${coxas} Coxas)`
+  );
+}
+
+export async function adjustChickenParts(
+  peitos: number,
+  coxas: number,
+  actor: UserProfile
+): Promise<void> {
+  const safePeitos = Math.max(0, Math.round(peitos));
+  const safeCoxas = Math.max(0, Math.round(coxas));
+  await setDoc(
+    doc(db, 'settings', 'chickenStock'),
+    {
+      peitosLeft: safePeitos,
+      coxasLeft: safeCoxas,
+      initialPeitos: safePeitos,
+      initialCoxas: safeCoxas,
+      updatedAt: Date.now(),
+    },
+    { merge: true }
+  );
+  await logAudit('Ajustar Peças', actor, `Peito: ${safePeitos} · Coxa: ${safeCoxas}`);
+}
+
 export async function createOrderTransaction(params: {
   items: OrderItem[];
   subtotal: number;
@@ -318,28 +425,58 @@ export async function createOrderTransaction(params: {
   deductStockImmediately: boolean;
 }): Promise<Order> {
   const counterRef = doc(db, 'settings', 'orderCounter');
+  const chickenRef = doc(db, 'settings', 'chickenStock');
   const newOrderRef = doc(collection(db, 'orders'));
 
   const createdOrder = await runTransaction(db, async (tx) => {
     const counterSnap = await tx.get(counterRef);
+    const chickenSnap = await tx.get(chickenRef);
     const currentNum = counterSnap.exists() ? Number(counterSnap.data().lastNumber || 0) : 0;
     const nextNum = currentNum + 1;
     const orderNumber = `#${String(nextNum).padStart(3, '0')}`;
 
-    const productRefs = params.items.map((item) => doc(db, 'products', item.productId));
+    const needs = calculateOrderResourceNeeds(params.items);
+    const deductionIds = Object.keys(needs.productDeductions);
+    const productRefs = deductionIds.map((id) => doc(db, 'products', id));
     const productSnaps = await Promise.all(productRefs.map((ref) => tx.get(ref)));
 
     if (params.deductStockImmediately) {
-      for (let i = 0; i < params.items.length; i++) {
+      if (needs.peitos > 0 || needs.coxas > 0) {
+        const cData = chickenSnap.exists()
+          ? (chickenSnap.data() as ChickenStock)
+          : DEFAULT_CHICKEN_STOCK;
+        if (cData.peitosLeft < needs.peitos) {
+          throw new Error(
+            cData.peitosLeft === 1 ? 'Só resta 1 Peito' : `Peito insuficiente (${cData.peitosLeft})`
+          );
+        }
+        if (cData.coxasLeft < needs.coxas) {
+          throw new Error(
+            cData.coxasLeft === 1 ? 'Só resta 1 Coxa' : `Coxa insuficiente (${cData.coxasLeft})`
+          );
+        }
+        tx.set(
+          chickenRef,
+          {
+            peitosLeft: cData.peitosLeft - needs.peitos,
+            coxasLeft: cData.coxasLeft - needs.coxas,
+            soldPieces: (cData.soldPieces || 0) + needs.peitos + needs.coxas,
+            updatedAt: Date.now(),
+          },
+          { merge: true }
+        );
+      }
+
+      for (let i = 0; i < deductionIds.length; i++) {
         const pSnap = productSnaps[i];
-        const item = params.items[i];
+        const qtyNeeded = needs.productDeductions[deductionIds[i]];
         if (pSnap.exists()) {
           const pData = pSnap.data();
           const currentStock = Number(pData.stock || 0);
-          if (currentStock < item.qty) {
-            throw new Error(`Stock insuficiente: ${item.name}`);
+          if (currentStock < qtyNeeded) {
+            throw new Error(`Esgotado: ${pData.name}`);
           }
-          tx.update(productRefs[i], { stock: currentStock - item.qty });
+          tx.update(productRefs[i], { stock: currentStock - qtyNeeded });
         }
       }
     }
@@ -389,6 +526,8 @@ export async function confirmClientPaymentTransaction(
   actor: UserProfile
 ): Promise<void> {
   const orderRef = doc(db, 'orders', orderId);
+  const chickenRef = doc(db, 'settings', 'chickenStock');
+
   await runTransaction(db, async (tx) => {
     const orderSnap = await tx.get(orderRef);
     if (!orderSnap.exists()) throw new Error('Pedido não encontrado');
@@ -396,15 +535,34 @@ export async function confirmClientPaymentTransaction(
     if (order.paymentStatus === 'pago') return;
     if (order.status === 'cancelado') throw new Error('Pedido já cancelado');
 
-    const productRefs = order.items.map((item) => doc(db, 'products', item.productId));
+    const chickenSnap = await tx.get(chickenRef);
+    const needs = calculateOrderResourceNeeds(order.items);
+    const deductionIds = Object.keys(needs.productDeductions);
+    const productRefs = deductionIds.map((id) => doc(db, 'products', id));
     const productSnaps = await Promise.all(productRefs.map((ref) => tx.get(ref)));
 
-    for (let i = 0; i < order.items.length; i++) {
+    if (needs.peitos > 0 || needs.coxas > 0) {
+      const cData = chickenSnap.exists()
+        ? (chickenSnap.data() as ChickenStock)
+        : DEFAULT_CHICKEN_STOCK;
+      tx.set(
+        chickenRef,
+        {
+          peitosLeft: Math.max(0, cData.peitosLeft - needs.peitos),
+          coxasLeft: Math.max(0, cData.coxasLeft - needs.coxas),
+          soldPieces: (cData.soldPieces || 0) + needs.peitos + needs.coxas,
+          updatedAt: Date.now(),
+        },
+        { merge: true }
+      );
+    }
+
+    for (let i = 0; i < deductionIds.length; i++) {
       const pSnap = productSnaps[i];
+      const qtyNeeded = needs.productDeductions[deductionIds[i]];
       if (pSnap.exists()) {
         const currentStock = Number(pSnap.data().stock || 0);
-        const nextStock = Math.max(0, currentStock - order.items[i].qty);
-        tx.update(productRefs[i], { stock: nextStock });
+        tx.update(productRefs[i], { stock: Math.max(0, currentStock - qtyNeeded) });
       }
     }
 
@@ -429,21 +587,43 @@ export async function approveOrderCancellation(
   actor: UserProfile
 ): Promise<void> {
   const orderRef = doc(db, 'orders', order.id);
+  const chickenRef = doc(db, 'settings', 'chickenStock');
+
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(orderRef);
     if (!snap.exists()) return;
     const data = snap.data() as Omit<Order, 'id'>;
     if (data.status === 'cancelado') return;
 
-    // Restore stock if payment was already deducted
     if (data.paymentStatus === 'pago') {
-      const productRefs = data.items.map((item) => doc(db, 'products', item.productId));
+      const chickenSnap = await tx.get(chickenRef);
+      const needs = calculateOrderResourceNeeds(data.items);
+      const deductionIds = Object.keys(needs.productDeductions);
+      const productRefs = deductionIds.map((id) => doc(db, 'products', id));
       const productSnaps = await Promise.all(productRefs.map((ref) => tx.get(ref)));
-      for (let i = 0; i < data.items.length; i++) {
+
+      if (needs.peitos > 0 || needs.coxas > 0) {
+        const cData = chickenSnap.exists()
+          ? (chickenSnap.data() as ChickenStock)
+          : DEFAULT_CHICKEN_STOCK;
+        tx.set(
+          chickenRef,
+          {
+            peitosLeft: cData.peitosLeft + needs.peitos,
+            coxasLeft: cData.coxasLeft + needs.coxas,
+            soldPieces: Math.max(0, (cData.soldPieces || 0) - (needs.peitos + needs.coxas)),
+            updatedAt: Date.now(),
+          },
+          { merge: true }
+        );
+      }
+
+      for (let i = 0; i < deductionIds.length; i++) {
         const pSnap = productSnaps[i];
+        const qtyNeeded = needs.productDeductions[deductionIds[i]];
         if (pSnap.exists()) {
           const cur = Number(pSnap.data().stock || 0);
-          tx.update(productRefs[i], { stock: cur + data.items[i].qty });
+          tx.update(productRefs[i], { stock: cur + qtyNeeded });
         }
       }
     }
@@ -494,7 +674,9 @@ export {
   setDoc,
   addDoc,
   updateDoc,
+  deleteDoc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   orderBy,
