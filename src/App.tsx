@@ -17,7 +17,28 @@ import { LanguageProvider } from './lib/i18n';
 import { Category, ChickenStock, Product, RestaurantSettings, UserProfile } from './types';
 import { AuthView } from './components/AuthView';
 import { CustomerView } from './components/CustomerView';
+import { MobileInstallBanner, OfflineBanner } from './components/PWAControls';
+import { registerSW } from 'virtual:pwa-register';
 import { Flame } from 'lucide-react';
+
+function readCachedJson<T>(key: string, fallback: T): T {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeCachedJson(key: string, value: unknown): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 const CounterView = lazy(() =>
   import('./components/CounterView').then((m) => ({ default: m.CounterView }))
@@ -42,15 +63,31 @@ function AppContent() {
   const [showAuthScreen, setShowAuthScreen] = useState(false);
   const [authInitialMode, setAuthInitialMode] = useState<'cliente' | 'equipa'>('cliente');
 
-  const [settings, setSettings] = useState<RestaurantSettings>(DEFAULT_SETTINGS);
-  const [chickenStock, setChickenStock] = useState<ChickenStock>(DEFAULT_CHICKEN_STOCK);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
+  const [settings, setSettings] = useState<RestaurantSettings>(() => ({
+    ...DEFAULT_SETTINGS,
+    ...readCachedJson<Partial<RestaurantSettings>>('ppt_cached_settings', {}),
+  }));
+  const [chickenStock, setChickenStock] = useState<ChickenStock>(() => ({
+    ...DEFAULT_CHICKEN_STOCK,
+    ...readCachedJson<Partial<ChickenStock>>('ppt_cached_chicken', {}),
+  }));
+  const [categories, setCategories] = useState<Category[]>(() =>
+    readCachedJson<Category[]>('ppt_cached_categories', [])
+  );
+  const [products, setProducts] = useState<Product[]>(() =>
+    readCachedJson<Product[]>('ppt_cached_products', [])
+  );
+
+  useEffect(() => {
+    registerSW({ immediate: true });
+  }, []);
 
   useEffect(() => {
     const unsubSettings = onSnapshot(doc(db, 'settings', 'main'), (snap) => {
       if (snap.exists()) {
-        setSettings({ ...DEFAULT_SETTINGS, ...(snap.data() as Partial<RestaurantSettings>) });
+        const next = { ...DEFAULT_SETTINGS, ...(snap.data() as Partial<RestaurantSettings>) };
+        setSettings(next);
+        writeCachedJson('ppt_cached_settings', next);
       } else {
         setSettings(DEFAULT_SETTINGS);
       }
@@ -58,7 +95,9 @@ function AppContent() {
 
     const unsubChicken = onSnapshot(doc(db, 'settings', 'chickenStock'), (snap) => {
       if (snap.exists()) {
-        setChickenStock({ ...DEFAULT_CHICKEN_STOCK, ...(snap.data() as Partial<ChickenStock>) });
+        const next = { ...DEFAULT_CHICKEN_STOCK, ...(snap.data() as Partial<ChickenStock>) };
+        setChickenStock(next);
+        writeCachedJson('ppt_cached_chicken', next);
       } else {
         setChickenStock(DEFAULT_CHICKEN_STOCK);
       }
@@ -71,6 +110,7 @@ function AppContent() {
       }));
       list.sort((a, b) => a.order - b.order);
       setCategories(list);
+      writeCachedJson('ppt_cached_categories', list);
     });
 
     const unsubProds = onSnapshot(collection(db, 'products'), (snap) => {
@@ -80,6 +120,7 @@ function AppContent() {
       }));
       list.sort((a, b) => b.createdAt - a.createdAt);
       setProducts(list);
+      writeCachedJson('ppt_cached_products', list);
     });
 
     return () => {
@@ -104,7 +145,14 @@ function AppContent() {
   }, [authReady, currentUser]);
 
   useEffect(() => {
+    const offlineTimer = window.setTimeout(() => {
+      if (!navigator.onLine) {
+        setAuthReady(true);
+      }
+    }, 1500);
+
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      window.clearTimeout(offlineTimer);
       if (!fbUser) {
         setCurrentUser(null);
         setAuthReady(true);
@@ -157,7 +205,10 @@ function AppContent() {
       }
     });
 
-    return () => unsub();
+    return () => {
+      window.clearTimeout(offlineTimer);
+      unsub();
+    };
   }, []);
 
   const handleLogout = async () => {
@@ -196,57 +247,70 @@ function AppContent() {
 
   if (currentUser?.role === 'dono') {
     return (
-      <Suspense fallback={loadingFallback}>
-        <OwnerView
-          settings={settings}
-          chickenStock={chickenStock}
-          categories={categories}
-          products={products}
-          currentUser={currentUser}
-          onLogout={handleLogout}
-        />
-      </Suspense>
+      <>
+        <OfflineBanner />
+        <Suspense fallback={loadingFallback}>
+          <OwnerView
+            settings={settings}
+            chickenStock={chickenStock}
+            categories={categories}
+            products={products}
+            currentUser={currentUser}
+            onLogout={handleLogout}
+          />
+        </Suspense>
+      </>
     );
   }
 
   if (currentUser?.role === 'balcao') {
     return (
-      <Suspense fallback={loadingFallback}>
-        <CounterView
-          settings={settings}
-          chickenStock={chickenStock}
-          products={products}
-          currentUser={currentUser}
-          onLogout={handleLogout}
-        />
-      </Suspense>
+      <>
+        <OfflineBanner />
+        <Suspense fallback={loadingFallback}>
+          <CounterView
+            settings={settings}
+            chickenStock={chickenStock}
+            products={products}
+            currentUser={currentUser}
+            onLogout={handleLogout}
+          />
+        </Suspense>
+      </>
     );
   }
 
   if (currentUser?.role === 'cozinha') {
     return (
-      <Suspense fallback={loadingFallback}>
-        <KitchenView
-          settings={settings}
-          currentUser={currentUser}
-          onLogout={handleLogout}
-        />
-      </Suspense>
+      <>
+        <OfflineBanner />
+        <Suspense fallback={loadingFallback}>
+          <KitchenView
+            settings={settings}
+            currentUser={currentUser}
+            onLogout={handleLogout}
+          />
+        </Suspense>
+      </>
     );
   }
 
   return (
-    <CustomerView
-      settings={settings}
-      chickenStock={chickenStock}
-      products={products}
-      currentUser={currentUser}
-      onRequireAuth={(mode = 'cliente') => {
-        setAuthInitialMode(mode);
-        setShowAuthScreen(true);
-      }}
-      onLogout={handleLogout}
-    />
+    <>
+      <OfflineBanner />
+      <MobileInstallBanner />
+      <CustomerView
+        settings={settings}
+        chickenStock={chickenStock}
+        products={products}
+        currentUser={currentUser}
+        onRequireAuth={(mode = 'cliente') => {
+          setAuthInitialMode(mode);
+          setShowAuthScreen(true);
+        }}
+        onLogout={handleLogout}
+      />
+    </>
   );
 }
 

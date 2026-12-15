@@ -65,6 +65,7 @@ import {
 } from '../types';
 import { BeachCoverFallback, BrandLogo, ProductImage } from './BrandVisuals';
 import { ChatDrawer } from './ChatDrawer';
+import { PWAInstallButton } from './PWAControls';
 
 interface CustomerViewProps {
   settings: RestaurantSettings;
@@ -605,6 +606,7 @@ export function CustomerView({
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                <PWAInstallButton />
                 {whatsappClean && (
                   <a
                     href={`https://wa.me/${whatsappClean}`}

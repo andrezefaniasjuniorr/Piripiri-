@@ -1,0 +1,54 @@
+{
+  "packageId": "com.piripirichicken.tofo",
+  "host": "piripirichickentofo.pages.dev",
+  "name": "Piri Piri Chicken Tofo",
+  "launcherName": "Piri Piri Tofo",
+  "display": "standalone",
+  "themeColor": "#FF6B00",
+  "themeColorDark": "#0A0A0A",
+  "navigationColor": "#0A0A0A",
+  "navigationColorDark": "#0A0A0A",
+  "navigationDividerColor": "#0A0A0A",
+  "navigationDividerColorDark": "#0A0A0A",
+  "backgroundColor": "#0A0A0A",
+  "enableNotifications": true,
+  "startUrl": "/",
+  "iconUrl": "https://piripirichickentofo.pages.dev/pwa-512x512.png",
+  "maskableIconUrl": "https://piripirichickentofo.pages.dev/pwa-maskable-512x512.png",
+  "monochromeIconUrl": "https://piripirichickentofo.pages.dev/pwa-192x192.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./android.keystore",
+    "alias": "piripiritofo"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [
+    {
+      "name": "Menu",
+      "shortName": "Menu",
+      "url": "/",
+      "chosenIconUrl": "https://piripirichickentofo.pages.dev/pwa-192x192.png"
+    }
+  ],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://piripirichickentofo.pages.dev/manifest.json",
+  "fallbackType": "customtabs",
+  "features": {
+    "locationDelegation": {
+      "enabled": false
+    },
+    "playBilling": {
+      "enabled": false
+    }
+  },
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://piripirichickentofo.pages.dev/",
+  "minSdkVersion": 23,
+  "orientation": "portrait"
+}

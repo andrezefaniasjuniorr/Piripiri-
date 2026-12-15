@@ -163,12 +163,29 @@ export function playChatPing(): void {
 
 export function sendSystemOrderNotification(orderNumber: string, summary: string): void {
   try {
-    if ('Notification' in window && Notification.permission === 'granted') {
-      new Notification(`Novo Pedido ${orderNumber}`, {
-        body: summary,
-        requireInteraction: true,
-      });
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+
+    const title = `Novo Pedido ${orderNumber}`;
+    const options: NotificationOptions & { vibrate?: number[]; renotify?: boolean } = {
+      body: summary,
+      icon: '/pwa-192x192.png',
+      badge: '/pwa-192x192.png',
+      tag: `order-${orderNumber}`,
+      renotify: true,
+      requireInteraction: true,
+      vibrate: [320, 100, 320, 100, 500],
+    };
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.ready
+        .then((registration) => registration.showNotification(title, options))
+        .catch(() => {
+          new Notification(title, options);
+        });
+      return;
     }
+
+    new Notification(title, options);
   } catch {
     // Ignore
   }
