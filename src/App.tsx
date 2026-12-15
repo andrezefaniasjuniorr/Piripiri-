@@ -1,0 +1,196 @@
+import React, { useEffect, useState } from 'react';
+import {
+  auth,
+  collection,
+  db,
+  DEFAULT_SETTINGS,
+  doc,
+  DONO_EMAIL,
+  getDoc,
+  onAuthStateChanged,
+  onSnapshot,
+  setDoc,
+  signOut,
+} from './lib/backend';
+import { Category, Product, RestaurantSettings, UserProfile } from './types';
+import { AuthView } from './components/AuthView';
+import { CustomerView } from './components/CustomerView';
+import { CounterView } from './components/CounterView';
+import { KitchenView } from './components/KitchenView';
+import { OwnerView } from './components/OwnerView';
+import { Flame } from 'lucide-react';
+
+export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [showAuthScreen, setShowAuthScreen] = useState(false);
+  const [authInitialMode, setAuthInitialMode] = useState<'cliente' | 'equipa'>('cliente');
+
+  const [settings, setSettings] = useState<RestaurantSettings>(DEFAULT_SETTINGS);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+
+  // Real-time Settings, Categories, Products listeners
+  useEffect(() => {
+    const unsubSettings = onSnapshot(doc(db, 'settings', 'main'), (snap) => {
+      if (snap.exists()) {
+        setSettings({ ...DEFAULT_SETTINGS, ...(snap.data() as Partial<RestaurantSettings>) });
+      } else {
+        setSettings(DEFAULT_SETTINGS);
+      }
+    });
+
+    const unsubCats = onSnapshot(collection(db, 'categories'), (snap) => {
+      const list: Category[] = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<Category, 'id'>),
+      }));
+      list.sort((a, b) => a.order - b.order);
+      setCategories(list);
+    });
+
+    const unsubProds = onSnapshot(collection(db, 'products'), (snap) => {
+      const list: Product[] = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<Product, 'id'>),
+      }));
+      list.sort((a, b) => b.createdAt - a.createdAt);
+      setProducts(list);
+    });
+
+    return () => {
+      unsubSettings();
+      unsubCats();
+      unsubProds();
+    };
+  }, []);
+
+  // Auth listener & user role resolution
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (!fbUser) {
+        setCurrentUser(null);
+        setAuthReady(true);
+        return;
+      }
+
+      try {
+        const userRef = doc(db, 'users', fbUser.uid);
+        const snap = await getDoc(userRef);
+
+        if (fbUser.email?.toLowerCase() === DONO_EMAIL) {
+          if (snap.exists()) {
+            setCurrentUser(snap.data() as UserProfile);
+          } else {
+            const ownerProfile: UserProfile = {
+              uid: fbUser.uid,
+              name: 'Dono',
+              phone: '',
+              email: DONO_EMAIL,
+              role: 'dono',
+              active: true,
+              createdAt: Date.now(),
+            };
+            await setDoc(userRef, ownerProfile);
+            setCurrentUser(ownerProfile);
+          }
+        } else if (snap.exists()) {
+          const profile = snap.data() as UserProfile;
+          if (!profile.active) {
+            await signOut(auth);
+            setCurrentUser(null);
+          } else {
+            setCurrentUser(profile);
+          }
+        } else {
+          setCurrentUser(null);
+        }
+      } catch {
+        setCurrentUser(null);
+      } finally {
+        setAuthReady(true);
+      }
+    });
+
+    return () => unsub();
+  }, []);
+
+  const handleLogout = async () => {
+    await signOut(auth);
+    setCurrentUser(null);
+    setShowAuthScreen(false);
+  };
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#08080A] flex flex-col items-center justify-center gap-3 text-white/60">
+        <Flame className="w-8 h-8 text-[#FF5500] animate-pulse" />
+      </div>
+    );
+  }
+
+  // Show Auth modal/screen when requested by unauthenticated visitor
+  if (!currentUser && showAuthScreen) {
+    return (
+      <AuthView
+        settings={settings}
+        initialMode={authInitialMode}
+        onBackToMenu={() => setShowAuthScreen(false)}
+        onAuthenticated={(profile) => {
+          setCurrentUser(profile);
+          setShowAuthScreen(false);
+        }}
+      />
+    );
+  }
+
+  // Role-based routing
+  if (currentUser?.role === 'dono') {
+    return (
+      <OwnerView
+        settings={settings}
+        categories={categories}
+        products={products}
+        currentUser={currentUser}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  if (currentUser?.role === 'balcao') {
+    return (
+      <CounterView
+        settings={settings}
+        categories={categories}
+        products={products}
+        currentUser={currentUser}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  if (currentUser?.role === 'cozinha') {
+    return (
+      <KitchenView
+        settings={settings}
+        currentUser={currentUser}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  // Default: Customer / Public Beach Storefront
+  return (
+    <CustomerView
+      settings={settings}
+      categories={categories}
+      products={products}
+      currentUser={currentUser}
+      onRequireAuth={(mode = 'cliente') => {
+        setAuthInitialMode(mode);
+        setShowAuthScreen(true);
+      }}
+      onLogout={handleLogout}
+    />
+  );
+}
