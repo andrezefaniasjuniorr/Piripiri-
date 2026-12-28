@@ -364,7 +364,7 @@ export function calculateOrderResourceNeeds(items: OrderItem[]): {
             (productDeductions[sub.productId] || 0) + sub.qty * item.qty;
         }
       }
-    } else if (item.section !== 'comida') {
+    } else {
       productDeductions[item.productId] = (productDeductions[item.productId] || 0) + item.qty;
     }
   }

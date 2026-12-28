@@ -18,7 +18,7 @@ import { LanguageProvider } from './lib/i18n';
 import { Category, ChickenStock, Product, RestaurantSettings, UserProfile } from './types';
 import { AuthView } from './components/AuthView';
 import { CustomerView } from './components/CustomerView';
-import { MobileInstallBanner, OfflineBanner } from './components/PWAControls';
+import { OfflineBanner, PWAInstallFloatingCard } from './components/PWAControls';
 import { registerSW } from 'virtual:pwa-register';
 import { Flame } from 'lucide-react';
 
@@ -308,7 +308,6 @@ function AppContent() {
   return (
     <>
       <OfflineBanner />
-      <MobileInstallBanner />
       <CustomerView
         settings={settings}
         chickenStock={chickenStock}
@@ -320,6 +319,7 @@ function AppContent() {
         }}
         onLogout={handleLogout}
       />
+      <PWAInstallFloatingCard />
     </>
   );
 }

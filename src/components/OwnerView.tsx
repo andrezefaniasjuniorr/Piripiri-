@@ -108,6 +108,9 @@ export function OwnerView({
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [dailyCloses, setDailyCloses] = useState<DailyClose[]>([]);
   const [nameRequests, setNameRequests] = useState<NameChangeRequest[]>([]);
+  const [chatByOrder, setChatByOrder] = useState<
+    Record<string, { count: number; lastText: string; lastFrom: string }>
+  >({});
   const [resetModalOpen, setResetModalOpen] = useState(false);
   const [chatOrder, setChatOrder] = useState<Order | null>(null);
 
@@ -123,7 +126,7 @@ export function OwnerView({
   const [prodModalOpen, setProdModalOpen] = useState(false);
   const [editingProdId, setEditingProdId] = useState<string | null>(null);
   const [prodSection, setProdSection] = useState<ProductSection>('comida');
-  const [prodFoodSlot, setProdFoodSlot] = useState<FoodSlot>('1_peca');
+  const [prodFoodSlot, setProdFoodSlot] = useState<FoodSlot | undefined>('1_peca');
   const [prodName, setProdName] = useState('');
   const [prodPrice, setProdPrice] = useState('');
   const [prodDesc, setProdDesc] = useState('');
@@ -205,12 +208,33 @@ export function OwnerView({
       }
     );
 
+    const unsubChats = onSnapshot(collection(db, 'chats'), (snap) => {
+      const map: Record<string, { count: number; lastText: string; lastFrom: string }> = {};
+      snap.docs.forEach((d) => {
+        const data = d.data() as {
+          orderId?: string;
+          messages?: Array<{ text: string; from: string }>;
+        };
+        const msgs = data.messages || [];
+        if (msgs.length > 0) {
+          const last = msgs[msgs.length - 1];
+          map[data.orderId || d.id] = {
+            count: msgs.length,
+            lastText: last.text,
+            lastFrom: last.from,
+          };
+        }
+      });
+      setChatByOrder(map);
+    });
+
     return () => {
       unsubOrders();
       unsubUsers();
       unsubLogs();
       unsubCloses();
       unsubNameReqs();
+      unsubChats();
     };
   }, []);
 
@@ -222,9 +246,19 @@ export function OwnerView({
     [products]
   );
 
+  const extraFoodProducts = useMemo(
+    () => foodProducts.filter((p) => !p.foodSlot),
+    [foodProducts]
+  );
+
   const drinkProducts = useMemo(
     () => products.filter((p) => getProductSection(p) === 'bebida'),
     [products]
+  );
+
+  const stockedProducts = useMemo(
+    () => [...extraFoodProducts, ...drinkProducts],
+    [extraFoodProducts, drinkProducts]
   );
 
   const comboProducts = useMemo(
@@ -233,8 +267,8 @@ export function OwnerView({
   );
 
   const lowDrinkCount = useMemo(
-    () => drinkProducts.filter((p) => p.stock < 5).length,
-    [drinkProducts]
+    () => stockedProducts.filter((p) => p.stock < 5).length,
+    [stockedProducts]
   );
 
   const chickenLowAlertCount =
@@ -333,9 +367,23 @@ export function OwnerView({
     setProdModalOpen(true);
   };
 
+  const openNewFoodItemModal = () => {
+    setEditingProdId(null);
+    setProdSection('comida');
+    setProdFoodSlot(undefined);
+    setProdName('');
+    setProdPrice('');
+    setProdDesc('');
+    setProdStock('50');
+    setProdPhotoUrl('');
+    setProdComboItems([]);
+    setProdModalOpen(true);
+  };
+
   const openNewDrinkModal = () => {
     setEditingProdId(null);
     setProdSection('bebida');
+    setProdFoodSlot(undefined);
     setProdName('');
     setProdPrice('');
     setProdDesc('');
@@ -348,6 +396,7 @@ export function OwnerView({
   const openNewComboModal = () => {
     setEditingProdId(null);
     setProdSection('combo');
+    setProdFoodSlot(undefined);
     setProdName('');
     setProdPrice('');
     setProdDesc('');
@@ -362,7 +411,7 @@ export function OwnerView({
     const sec = getProductSection(p);
     setEditingProdId(p.id);
     setProdSection(sec);
-    if (p.foodSlot) setProdFoodSlot(p.foodSlot);
+    setProdFoodSlot(p.foodSlot);
     setProdName(p.name);
     setProdPrice(String(p.price));
     setProdDesc(p.description || '');
@@ -405,16 +454,19 @@ export function OwnerView({
       }
 
       const stockNum = Number(prodStock) || 0;
+      const isChickenSlot = prodSection === 'comida' && Boolean(prodFoodSlot);
       const payload = {
         name: prodName.trim(),
         price: Number(prodPrice) || 0,
         categoryId: prodSection,
         section: prodSection,
-        ...(prodSection === 'comida' ? { foodSlot: prodFoodSlot } : {}),
+        ...(isChickenSlot ? { foodSlot: prodFoodSlot } : {}),
         photoUrl: prodPhotoUrl,
         description: prodDesc.trim(),
-        stock: prodSection === 'comida' ? 999 : stockNum,
-        ...(!editingProdId && prodSection === 'bebida' ? { initialStock: stockNum } : {}),
+        stock: isChickenSlot ? 999 : stockNum,
+        ...(!editingProdId && !isChickenSlot && prodSection !== 'combo'
+          ? { initialStock: stockNum }
+          : {}),
         isCombo: prodSection === 'combo',
         comboItems: prodSection === 'combo' ? finalComboItems : [],
       };
@@ -693,13 +745,21 @@ export function OwnerView({
           {/* 1. PRODUTOS (COMIDA 3 SLOTS + BEBIDAS + COMBOS) */}
           {tab === 'produtos' && (
             <div className="space-y-6">
-              {/* Food: 3 Fixed Chicken Slots */}
+              {/* Food: 3 Fixed Chicken Slots + Custom Food Items (e.g. Hambúrguer) */}
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
                     <Flame className="w-4 h-4 text-[#FF5500]" />
-                    {t('food')} (Frango)
+                    {t('food')} ({t('chickenItems')})
                   </h2>
+                  <button
+                    type="button"
+                    onClick={openNewFoodItemModal}
+                    className="min-h-[42px] px-4 rounded-xl bg-[#FF5500] hover:bg-[#E04B00] text-white text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <Plus className="w-4 h-4" />
+                    {t('addFoodItem')}
+                  </button>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   {(['1_peca', 'meio', 'completo'] as FoodSlot[]).map((slot) => {
@@ -759,6 +819,67 @@ export function OwnerView({
                     );
                   })}
                 </div>
+
+                {/* Extra Food Items (Hambúrguer, Batatas, etc.) */}
+                {extraFoodProducts.length > 0 && (
+                  <div className="space-y-2.5 pt-2">
+                    <p className="text-xs font-bold text-white/65">
+                      {t('otherFood')} ({extraFoodProducts.length})
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {extraFoodProducts.map((p) => (
+                        <div
+                          key={p.id}
+                          className={`rounded-2xl bg-[#121318] border p-3.5 flex items-center gap-3 ${
+                            p.active ? 'border-white/10' : 'border-white/5 opacity-55'
+                          }`}
+                        >
+                          <div className="w-16 h-16 rounded-xl overflow-hidden bg-[#08080A] shrink-0">
+                            <ProductImage src={p.photoUrl} alt={p.name} />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="font-display text-sm font-bold text-white truncate">
+                              {p.name}
+                            </p>
+                            <p className="font-mono-num text-sm font-bold text-[#F4C462]">
+                              {formatMT(p.price)}
+                            </p>
+                            <p
+                              className={`font-mono-num text-xs ${
+                                p.stock < 5 ? 'text-red-400 font-bold' : 'text-white/55'
+                              }`}
+                            >
+                              {p.initialStock ? `${p.initialStock} -> ` : ''}
+                              {p.stock}
+                            </p>
+                          </div>
+                          <div className="flex flex-col gap-1.5 shrink-0">
+                            <button
+                              onClick={() => openEditProduct(p)}
+                              className="p-2 rounded-lg bg-white/5 text-white/70 hover:text-white"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => toggleProductActive(p)}
+                              className={`p-2 rounded-lg ${
+                                p.active ? 'bg-emerald-600/20 text-emerald-400' : 'bg-white/5 text-white/40'
+                              }`}
+                            >
+                              <Power className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteProduct(p)}
+                              className="p-2 rounded-lg bg-red-500/10 text-red-400"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Drinks */}
@@ -1019,10 +1140,14 @@ export function OwnerView({
                 </div>
               </div>
 
-              {/* Drinks Stock */}
+              {/* Drinks & Other Food Stock */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-3">
-                  <h2 className="font-display text-lg font-bold text-white">{t('drinks')}</h2>
+                  <h2 className="font-display text-lg font-bold text-white">
+                    {extraFoodProducts.length > 0
+                      ? `${t('otherFood')} & ${t('drinks')}`
+                      : t('drinks')}
+                  </h2>
                   <button
                     onClick={handleSaveDrinkStockAll}
                     className="min-h-[44px] px-5 rounded-xl bg-[#FF5500] hover:bg-[#E04B00] text-white text-xs font-bold flex items-center gap-2"
@@ -1032,13 +1157,13 @@ export function OwnerView({
                   </button>
                 </div>
 
-                {drinkProducts.length === 0 ? (
+                {stockedProducts.length === 0 ? (
                   <div className="rounded-2xl bg-[#121318] border border-white/10 p-10 text-center text-sm text-white/50">
                     {t('noProducts')}
                   </div>
                 ) : (
                   <div className="space-y-2.5">
-                    {drinkProducts.map((p) => {
+                    {stockedProducts.map((p) => {
                       const val = stockDrafts[p.id] ?? p.stock;
                       const isLow = val < 5;
                       return (
@@ -1140,7 +1265,15 @@ export function OwnerView({
                       <div className="text-xs text-white/55 flex flex-wrap gap-2">
                         <span className="font-mono-num">{formatTime(order.createdAt)}</span>
                         <span>·</span>
-                        <span>{order.createdByRole === 'cliente' ? t('online') : t('counter')}</span>
+                        <span>
+                          {order.createdByRole === 'cliente' ? (
+                            t('online')
+                          ) : (
+                            <span className="text-[#0EA5E9] font-semibold">
+                              {t('cashierLabel')}: {order.createdBy || t('counter')}
+                            </span>
+                          )}
+                        </span>
                         <span>·</span>
                         <span>{order.paymentMethod}</span>
                         <span>·</span>
@@ -1200,6 +1333,13 @@ export function OwnerView({
                         </p>
                       )}
 
+                      {chatByOrder[order.id]?.lastText && (
+                        <div className="rounded-xl bg-[#0EA5E9]/10 border border-[#0EA5E9]/25 px-3 py-1.5 flex items-center gap-2 text-xs text-white/80">
+                          <MessageCircle className="w-3.5 h-3.5 text-[#0EA5E9] shrink-0" />
+                          <span className="truncate">{chatByOrder[order.id].lastText}</span>
+                        </div>
+                      )}
+
                       <div className="flex items-center gap-2 pt-1">
                         {order.status !== 'cancelado' && (
                           <>
@@ -1208,7 +1348,12 @@ export function OwnerView({
                               className="min-h-[40px] px-3 rounded-xl bg-[#0EA5E9]/15 text-[#0EA5E9] text-xs font-bold flex items-center gap-1.5"
                             >
                               <MessageCircle className="w-4 h-4" />
-                              {t('chat')}
+                              <span>
+                                {t('chat')}
+                                {chatByOrder[order.id]?.count
+                                  ? ` (${chatByOrder[order.id].count})`
+                                  : ''}
+                              </span>
                             </button>
                             <button
                               onClick={() => setCancelOrderTarget(order)}
@@ -1830,7 +1975,9 @@ export function OwnerView({
             <div className="flex items-center justify-between">
               <h3 className="font-display text-base font-bold text-white">
                 {prodSection === 'comida'
-                  ? getFoodSlotLabel(prodFoodSlot, t)
+                  ? prodFoodSlot
+                    ? getFoodSlotLabel(prodFoodSlot, t)
+                    : t('addFoodItem')
                   : prodSection === 'bebida'
                     ? t('drinks')
                     : t('combos')}
@@ -1861,7 +2008,11 @@ export function OwnerView({
               required
               value={prodName}
               onChange={(e) => setProdName(e.target.value)}
-              placeholder="Nome"
+              placeholder={
+                prodSection === 'comida' && !prodFoodSlot
+                  ? t('foodNamePlaceholder')
+                  : 'Nome'
+              }
               className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white"
             />
 
@@ -1875,7 +2026,7 @@ export function OwnerView({
                 placeholder="Preço (MT)"
                 className="min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white font-mono-num"
               />
-              {prodSection === 'bebida' && (
+              {(prodSection === 'bebida' || (prodSection === 'comida' && !prodFoodSlot)) && (
                 <input
                   type="number"
                   required
@@ -2000,6 +2151,7 @@ export function OwnerView({
 
       {chatOrder && (
         <ChatDrawer
+          key={chatOrder.id}
           order={chatOrder}
           currentUser={currentUser}
           roleView="dono"

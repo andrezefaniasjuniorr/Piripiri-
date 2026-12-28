@@ -166,6 +166,13 @@ const TRANSLATIONS = {
     resetConfirmBtn: 'Confirmar Reset',
     resetting: 'A limpar...',
     resetSuccess: 'Dados resetados com sucesso!',
+    addFoodItem: 'Adicionar Comida',
+    otherFood: 'Outros Pratos',
+    foodNamePlaceholder: 'Ex: Hambúrguer, Batatas, Sandes...',
+    cashierLabel: 'Balconista',
+    chatSendError: 'Erro ao enviar mensagem',
+    unreadLabel: 'msg',
+    chickenItems: 'Frango',
   },
   en: {
     menu: 'Menu',
@@ -331,6 +338,13 @@ const TRANSLATIONS = {
     resetConfirmBtn: 'Confirm Reset',
     resetting: 'Clearing...',
     resetSuccess: 'Data reset successfully!',
+    addFoodItem: 'Add Food',
+    otherFood: 'Other Food',
+    foodNamePlaceholder: 'E.g. Burger, Fries, Sandwich...',
+    cashierLabel: 'Cashier',
+    chatSendError: 'Failed to send message',
+    unreadLabel: 'msg',
+    chickenItems: 'Chicken',
   },
 } as const;
 

@@ -218,12 +218,19 @@ export function KitchenView({
                       </span>
                     </div>
 
-                    <div className="text-sm font-bold text-white/60 uppercase tracking-wider">
-                      {order.type === 'mesa'
-                        ? `${t('table')} · ${order.customerName}`
-                        : order.type === 'levar'
-                          ? t('pickup')
-                          : t('delivery')}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-bold text-white/60 uppercase tracking-wider">
+                      <span>
+                        {order.type === 'mesa'
+                          ? `${t('table')} · ${order.customerName}`
+                          : order.type === 'levar'
+                            ? t('pickup')
+                            : t('delivery')}
+                      </span>
+                      {order.createdByRole !== 'cliente' && order.createdBy && (
+                        <span className="text-xs text-[#0EA5E9] font-semibold normal-case tracking-normal">
+                          · {t('cashierLabel')}: {order.createdBy}
+                        </span>
+                      )}
                     </div>
 
                     <div className="space-y-2.5 pt-2 border-t border-white/10">

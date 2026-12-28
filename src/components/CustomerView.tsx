@@ -65,7 +65,6 @@ import {
 } from '../types';
 import { BeachCoverFallback, BrandLogo, ProductImage } from './BrandVisuals';
 import { ChatDrawer } from './ChatDrawer';
-import { PWAInstallButton } from './PWAControls';
 
 interface CustomerViewProps {
   settings: RestaurantSettings;
@@ -116,6 +115,9 @@ export function CustomerView({
 
   // Orders & Chat
   const [orders, setOrders] = useState<Order[]>([]);
+  const [chatByOrder, setChatByOrder] = useState<
+    Record<string, { count: number; lastText: string; lastFrom: string }>
+  >({});
   const [chatOrder, setChatOrder] = useState<Order | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(Date.now());
@@ -168,10 +170,11 @@ export function CustomerView({
   useEffect(() => {
     if (!currentUser) {
       setOrders([]);
+      setChatByOrder({});
       return;
     }
     const q = query(collection(db, 'orders'), where('customerId', '==', currentUser.uid));
-    const unsub = onSnapshot(q, (snap) => {
+    const unsubOrders = onSnapshot(q, (snap) => {
       const list: Order[] = snap.docs.map((d) => ({
         id: d.id,
         ...(d.data() as Omit<Order, 'id'>),
@@ -179,7 +182,32 @@ export function CustomerView({
       list.sort((a, b) => b.createdAt - a.createdAt);
       setOrders(list);
     });
-    return () => unsub();
+
+    const chatsQ = query(collection(db, 'chats'), where('customerId', '==', currentUser.uid));
+    const unsubChats = onSnapshot(chatsQ, (snap) => {
+      const map: Record<string, { count: number; lastText: string; lastFrom: string }> = {};
+      snap.docs.forEach((d) => {
+        const data = d.data() as {
+          orderId?: string;
+          messages?: Array<{ text: string; from: string }>;
+        };
+        const msgs = data.messages || [];
+        if (msgs.length > 0) {
+          const last = msgs[msgs.length - 1];
+          map[data.orderId || d.id] = {
+            count: msgs.length,
+            lastText: last.text,
+            lastFrom: last.from,
+          };
+        }
+      });
+      setChatByOrder(map);
+    });
+
+    return () => {
+      unsubOrders();
+      unsubChats();
+    };
   }, [currentUser]);
 
   useEffect(() => {
@@ -294,7 +322,7 @@ export function CustomerView({
     const sec = getProductSection(p);
     if (!p.active || p.tempSoldOut) return;
 
-    if (sec === 'comida') {
+    if (sec === 'comida' && p.foodSlot) {
       const cut = explicitCut || getDefaultCutForProduct(p);
       if (!cut) return;
       const check = isCutAvailable(cut, chickenStock, reservedChicken);
@@ -313,9 +341,7 @@ export function CustomerView({
       }
       setCutWarning(null);
       const key = getCartKey(p.id, cut);
-      const displayTitle = p.foodSlot
-        ? `${getFoodSlotLabel(p.foodSlot, t)} (${getCutLabel(cut, t)})`
-        : `${p.name} (${getCutLabel(cut, t)})`;
+      const displayTitle = `${getFoodSlotLabel(p.foodSlot, t)} (${getCutLabel(cut, t)})`;
 
       setCart((prev) => {
         const cur = prev[key];
@@ -332,6 +358,22 @@ export function CustomerView({
           },
         };
       });
+    } else if (sec === 'comida') {
+      // Extra non-chicken food item (e.g. Hambúrguer, Batatas)
+      const key = getCartKey(p.id);
+      const curQty = cart[key]?.qty || 0;
+      if (p.stock <= 0 || curQty >= p.stock) return;
+      setCart((prev) => ({
+        ...prev,
+        [key]: {
+          productId: p.id,
+          name: p.name,
+          price: p.price,
+          qty: curQty + 1,
+          photoUrl: p.photoUrl,
+          section: 'comida',
+        },
+      }));
     } else if (sec === 'combo') {
       if (!isComboAvailable(p, products, chickenStock)) return;
       const key = getCartKey(p.id);
@@ -380,7 +422,7 @@ export function CustomerView({
         if (item.chickenCut) {
           const check = isCutAvailable(item.chickenCut, chickenStock, reservedChicken);
           if (!check.ok) return prev;
-        } else if (item.section === 'bebida') {
+        } else if (item.section === 'bebida' || item.section === 'comida') {
           const prod = products.find((x) => x.id === item.productId);
           if (!prod || item.qty >= prod.stock) return prev;
         }
@@ -606,7 +648,6 @@ export function CustomerView({
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                <PWAInstallButton />
                 {whatsappClean && (
                   <a
                     href={`https://wa.me/${whatsappClean}`}
@@ -849,8 +890,8 @@ export function CustomerView({
                           </div>
                         )}
 
-                        {/* Small piece availability line under food options */}
-                        {isFood && (
+                        {/* Small piece availability line under chicken food options */}
+                        {isFood && Boolean(product.foodSlot) && (
                           <p className="text-[11px] font-mono-num text-white/55">
                             {t('breast')}: {breastAvail} {t('availShort')} · {t('thigh')}:{' '}
                             {thighAvail} {t('availShort')}
@@ -1037,14 +1078,26 @@ export function CustomerView({
                       </div>
                     )}
 
+                    {chatByOrder[order.id]?.lastText && (
+                      <div className="rounded-xl bg-[#0EA5E9]/10 border border-[#0EA5E9]/25 px-3 py-1.5 flex items-center gap-2 text-xs text-white/80">
+                        <MessageCircle className="w-3.5 h-3.5 text-[#0EA5E9] shrink-0" />
+                        <span className="truncate">{chatByOrder[order.id].lastText}</span>
+                      </div>
+                    )}
+
                     <div className="flex items-center gap-2 pt-1">
                       {order.status !== 'cancelado' && (
                         <button
                           onClick={() => setChatOrder(order)}
                           className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#0EA5E9]/15 hover:bg-[#0EA5E9]/25 text-[#0EA5E9] text-xs font-bold flex items-center justify-center gap-2"
                         >
-                          <MessageCircle className="w-4 h-4" />
-                          {t('chatCounter')}
+                          <MessageCircle className="w-4 h-4 shrink-0" />
+                          <span className="truncate">
+                            {t('chatCounter')}
+                            {chatByOrder[order.id]?.count
+                              ? ` (${chatByOrder[order.id].count})`
+                              : ''}
+                          </span>
                         </button>
                       )}
                       <button
@@ -1257,6 +1310,7 @@ export function CustomerView({
 
       {chatOrder && currentUser && (
         <ChatDrawer
+          key={chatOrder.id}
           order={chatOrder}
           currentUser={currentUser}
           roleView="cliente"

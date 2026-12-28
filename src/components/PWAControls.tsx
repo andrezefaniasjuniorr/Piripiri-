@@ -3,53 +3,13 @@ import { Download, PlusSquare, Share, Smartphone, WifiOff, X } from 'lucide-reac
 import { useLang } from '../lib/i18n';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWA';
 
-export function PWAInstallButton() {
+export function PWAInstallFloatingCard() {
   const { t } = useLang();
-  const { isInstalled, isIOS, promptInstall } = usePWAInstall();
+  const { isInstalled, isIOS, bannerDismissed, promptInstall, dismissBanner } = usePWAInstall();
   const [showManualModal, setShowManualModal] = useState(false);
 
-  if (isInstalled) return null;
-
-  const handleClick = async () => {
-    const res = await promptInstall();
-    if (res === 'manual') {
-      setShowManualModal(true);
-    }
-  };
-
-  return (
-    <>
-      <button
-        type="button"
-        onClick={handleClick}
-        className="min-h-[44px] px-3.5 rounded-xl bg-[#FF6B00] hover:bg-[#E05D00] text-white font-bold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-lg shadow-[#FF6B00]/25 active:scale-[0.98] transition-transform"
-      >
-        <Download className="w-4 h-4 shrink-0" />
-        <span>{t('installApp')}</span>
-      </button>
-
-      {showManualModal && (
-        <InstallGuideModal isIOS={isIOS} onClose={() => setShowManualModal(false)} />
-      )}
-    </>
-  );
-}
-
-export function MobileInstallBanner() {
-  const { t } = useLang();
-  const {
-    isInstalled,
-    isIOS,
-    isMobile,
-    canNativeInstall,
-    bannerDismissed,
-    promptInstall,
-    dismissBanner,
-  } = usePWAInstall();
-  const [showManualModal, setShowManualModal] = useState(false);
-
-  // Only show on mobile browsers when not already installed as PWA/TWA
-  if (isInstalled || bannerDismissed || (!isMobile && !canNativeInstall)) {
+  // Single unobtrusive floating install card — hidden once installed or dismissed
+  if (isInstalled || bannerDismissed) {
     return null;
   }
 
@@ -62,33 +22,28 @@ export function MobileInstallBanner() {
 
   return (
     <>
-      <div className="sm:hidden bg-[#121318] border-b border-[#FF6B00]/35 px-3 py-2 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <img
-            src="/pwa-192x192.png"
-            alt="Peri Peri Tofo"
-            className="w-8 h-8 rounded-lg shrink-0 border border-white/10"
-          />
-          <p className="text-xs font-bold text-white truncate">{t('addToHome')}</p>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleInstall}
-            className="h-8 px-3 rounded-lg bg-[#FF6B00] text-white text-[11px] font-extrabold whitespace-nowrap"
-          >
-            {t('installNow')}
-          </button>
-          <button
-            type="button"
-            onClick={dismissBanner}
-            aria-label={t('cancel')}
-            className="w-8 h-8 rounded-lg bg-white/5 text-white/60 hover:text-white flex items-center justify-center"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+      <div className="fixed bottom-20 right-3 sm:bottom-5 sm:right-5 z-30 flex items-center gap-2 rounded-2xl bg-[#121318]/95 backdrop-blur-md border border-[#FF6B00]/45 shadow-2xl shadow-black/60 pl-2 pr-1.5 py-1.5 max-w-[260px]">
+        <img
+          src="/pwa-192x192.png"
+          alt="Peri Peri Tofo"
+          className="w-8 h-8 rounded-xl shrink-0 border border-white/10"
+        />
+        <button
+          type="button"
+          onClick={handleInstall}
+          className="h-8 px-2.5 rounded-xl bg-[#FF6B00] hover:bg-[#E05D00] text-white text-[11px] font-extrabold flex items-center gap-1.5 whitespace-nowrap active:scale-[0.97] transition-transform"
+        >
+          <Download className="w-3.5 h-3.5 shrink-0" />
+          <span>{t('installApp')}</span>
+        </button>
+        <button
+          type="button"
+          onClick={dismissBanner}
+          aria-label={t('cancel')}
+          className="w-7 h-7 rounded-lg text-white/50 hover:text-white hover:bg-white/10 flex items-center justify-center shrink-0 transition-colors"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
       </div>
 
       {showManualModal && (

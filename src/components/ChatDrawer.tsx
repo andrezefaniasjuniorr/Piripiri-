@@ -24,28 +24,43 @@ export function ChatDrawer({ order, currentUser, roleView, onClose }: ChatDrawer
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
   const bottomRef = useRef<HTMLDivElement>(null);
   const prevLenRef = useRef<number>(0);
 
+  const itemsSummary = order.items.map((i) => `${i.qty}x ${i.name}`).join(' · ');
+
   useEffect(() => {
-    const unsub = onSnapshot(doc(db, 'chats', order.id), (snap) => {
-      if (snap.exists()) {
-        const data = snap.data() as ChatDoc;
-        const list = data.messages || [];
-        if (prevLenRef.current > 0 && list.length > prevLenRef.current) {
-          const last = list[list.length - 1];
-          if (last.from !== roleView) {
-            playChatPing();
+    setMessages([]);
+    setText('');
+    setErrorMsg('');
+    prevLenRef.current = 0;
+
+    const unsub = onSnapshot(
+      doc(db, 'chats', order.id),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as ChatDoc;
+          const list = data.messages || [];
+          if (prevLenRef.current > 0 && list.length > prevLenRef.current) {
+            const last = list[list.length - 1];
+            if (last.from !== roleView) {
+              playChatPing();
+            }
           }
+          prevLenRef.current = list.length;
+          setMessages(list);
+        } else {
+          prevLenRef.current = 0;
+          setMessages([]);
         }
-        prevLenRef.current = list.length;
-        setMessages(list);
-      } else {
-        setMessages([]);
+      },
+      () => {
+        setErrorMsg(t('chatSendError'));
       }
-    });
+    );
     return () => unsub();
-  }, [order.id, roleView]);
+  }, [order.id, roleView, t]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -58,6 +73,7 @@ export function ChatDrawer({ order, currentUser, roleView, onClose }: ChatDrawer
     const content = (customText ?? text).trim();
     if (!content || sending) return;
     setSending(true);
+    setErrorMsg('');
     try {
       await sendChatMessage(order.id, order.customerId, {
         from: roleView,
@@ -66,6 +82,8 @@ export function ChatDrawer({ order, currentUser, roleView, onClose }: ChatDrawer
         ...extra,
       });
       if (!customText) setText('');
+    } catch {
+      setErrorMsg(t('chatSendError'));
     } finally {
       setSending(false);
     }
@@ -99,7 +117,7 @@ export function ChatDrawer({ order, currentUser, roleView, onClose }: ChatDrawer
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div className="w-full sm:max-w-md bg-[#121318] border border-white/10 rounded-t-3xl sm:rounded-2xl flex flex-col max-h-[82vh] overflow-hidden shadow-2xl">
-        {/* Header */}
+        {/* Header showing exact order number + product names */}
         <div className="flex items-center justify-between px-4 py-3.5 border-b border-white/10 bg-[#161820]">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-[#FF5500]/15 text-[#FF5500] flex items-center justify-center shrink-0">
@@ -112,9 +130,7 @@ export function ChatDrawer({ order, currentUser, roleView, onClose }: ChatDrawer
                   {roleView === 'cliente' ? t('counter') : order.customerName}
                 </span>
               </div>
-              <p className="text-xs text-white/50 truncate">
-                {order.estimatedTime ? `${t('timeLabel')}: ${order.estimatedTime} min` : t('chat')}
-              </p>
+              <p className="text-[11px] text-white/60 truncate">{itemsSummary}</p>
             </div>
           </div>
           <button
@@ -142,6 +158,9 @@ export function ChatDrawer({ order, currentUser, roleView, onClose }: ChatDrawer
                       : 'bg-[#1A1D26] text-[#F5F5F0] border border-white/10 rounded-bl-sm'
                   }`}
                 >
+                  {!isMine && msg.senderName && (
+                    <p className="text-[10px] font-bold text-[#F4C462] mb-0.5">{msg.senderName}</p>
+                  )}
                   <p className="leading-snug">{msg.text}</p>
                   {msg.actionType === 'time_offer' &&
                     msg.offeredMinutes &&
@@ -163,6 +182,12 @@ export function ChatDrawer({ order, currentUser, roleView, onClose }: ChatDrawer
           })}
           <div ref={bottomRef} />
         </div>
+
+        {errorMsg && (
+          <div className="px-3 py-2 bg-red-950/60 border-t border-red-500/30 text-xs font-semibold text-red-300 text-center">
+            {errorMsg}
+          </div>
+        )}
 
         {/* Staff Time Offer Bar */}
         {roleView !== 'cliente' && (

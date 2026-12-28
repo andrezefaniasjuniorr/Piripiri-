@@ -156,6 +156,9 @@ export function CounterView({
   const [profileBanner, setProfileBanner] = useState<string>('');
 
   const [orders, setOrders] = useState<Order[]>([]);
+  const [chatByOrder, setChatByOrder] = useState<
+    Record<string, { count: number; lastText: string; lastFrom: string }>
+  >({});
   const [soundReady, setSoundReady] = useState(getAudioUnlockedState());
   const [alertFlash, setAlertFlash] = useState(false);
   const [selectedTimeByOrder, setSelectedTimeByOrder] = useState<Record<string, number>>({});
@@ -288,7 +291,31 @@ export function CounterView({
 
       setOrders(list);
     });
-    return () => unsub();
+
+    const unsubChats = onSnapshot(collection(db, 'chats'), (snap) => {
+      const map: Record<string, { count: number; lastText: string; lastFrom: string }> = {};
+      snap.docs.forEach((d) => {
+        const data = d.data() as {
+          orderId?: string;
+          messages?: Array<{ text: string; from: string }>;
+        };
+        const msgs = data.messages || [];
+        if (msgs.length > 0) {
+          const last = msgs[msgs.length - 1];
+          map[data.orderId || d.id] = {
+            count: msgs.length,
+            lastText: last.text,
+            lastFrom: last.from,
+          };
+        }
+      });
+      setChatByOrder(map);
+    });
+
+    return () => {
+      unsub();
+      unsubChats();
+    };
   }, []);
 
   const handleEnableSound = async () => {
@@ -343,7 +370,7 @@ export function CounterView({
     if (!p.active || p.tempSoldOut) return;
     const sec = getProductSection(p);
 
-    if (sec === 'comida') {
+    if (sec === 'comida' && p.foodSlot) {
       const cut = explicitCut || getDefaultCutForProduct(p);
       if (!cut) return;
       const check = isCutAvailable(cut, chickenStock, reservedChicken);
@@ -362,9 +389,7 @@ export function CounterView({
       }
       setCutWarning(null);
       const key = getCartKey(p.id, cut);
-      const displayTitle = p.foodSlot
-        ? `${getFoodSlotLabel(p.foodSlot, t)} (${getCutLabel(cut, t)})`
-        : `${p.name} (${getCutLabel(cut, t)})`;
+      const displayTitle = `${getFoodSlotLabel(p.foodSlot, t)} (${getCutLabel(cut, t)})`;
 
       setPosCart((prev) => ({
         ...prev,
@@ -375,6 +400,22 @@ export function CounterView({
           qty: (prev[key]?.qty || 0) + 1,
           photoUrl: p.photoUrl,
           chickenCut: cut,
+          section: 'comida',
+        },
+      }));
+    } else if (sec === 'comida') {
+      // Extra non-chicken food item (e.g. Hambúrguer, Batatas)
+      const key = getCartKey(p.id);
+      const curQty = posCart[key]?.qty || 0;
+      if (p.stock <= 0 || curQty >= p.stock) return;
+      setPosCart((prev) => ({
+        ...prev,
+        [key]: {
+          productId: p.id,
+          name: p.name,
+          price: p.price,
+          qty: curQty + 1,
+          photoUrl: p.photoUrl,
           section: 'comida',
         },
       }));
@@ -1052,6 +1093,14 @@ export function CounterView({
                       </span>
                       <span>·</span>
                       <span>{order.paymentMethod === 'Dinheiro' ? t('cash') : order.paymentMethod}</span>
+                      {order.createdByRole !== 'cliente' && order.createdBy && (
+                        <>
+                          <span>·</span>
+                          <span className="text-[#0EA5E9] font-semibold">
+                            {t('cashierLabel')}: {order.createdBy}
+                          </span>
+                        </>
+                      )}
                     </div>
 
                     {order.address && (
@@ -1119,6 +1168,13 @@ export function CounterView({
                       </div>
                     )}
 
+                    {chatByOrder[order.id]?.lastText && (
+                      <div className="rounded-xl bg-[#0EA5E9]/10 border border-[#0EA5E9]/25 px-3 py-1.5 flex items-center gap-2 text-xs text-white/80">
+                        <MessageCircle className="w-3.5 h-3.5 text-[#0EA5E9] shrink-0" />
+                        <span className="truncate">{chatByOrder[order.id].lastText}</span>
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       <button
                         type="button"
@@ -1126,7 +1182,12 @@ export function CounterView({
                         className="min-h-[42px] px-3.5 rounded-xl bg-[#0EA5E9]/15 hover:bg-[#0EA5E9]/25 text-[#0EA5E9] text-xs font-bold flex items-center gap-1.5"
                       >
                         <MessageCircle className="w-4 h-4" />
-                        {t('chat')}
+                        <span>
+                          {t('chat')}
+                          {chatByOrder[order.id]?.count
+                            ? ` (${chatByOrder[order.id].count})`
+                            : ''}
+                        </span>
                       </button>
 
                       {order.status === 'pronto' && order.type === 'entrega' && (
@@ -1174,6 +1235,7 @@ export function CounterView({
 
       {chatOrder && (
         <ChatDrawer
+          key={chatOrder.id}
           order={chatOrder}
           currentUser={effectiveActor}
           roleView="balcao"
