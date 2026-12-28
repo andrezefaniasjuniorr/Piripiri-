@@ -17,7 +17,7 @@ export function BrandLogo({
     return (
       <img
         src={logoUrl}
-        alt={name || 'Piri Piri Chicken Tofo'}
+        alt={name || 'Peri Peri Chicken Tofo'}
         referrerPolicy="no-referrer"
         className={`${dim} object-cover border border-white/15 shrink-0 bg-[#121318]`}
       />

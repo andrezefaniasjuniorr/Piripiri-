@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Android TWA (.apk + .aab) for Piri Piri Chicken Tofo
+# Build Android TWA (.apk + .aab) for Peri Peri Chicken Tofo
 # Requirements on local machine: Node.js 18+, JDK 17, Android SDK (via Bubblewrap auto-setup)
 
 cd "$(dirname "$0")"

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Volume2, VolumeX, LogOut, Flame, Check, Clock } from 'lucide-react';
+import { Volume2, VolumeX, LogOut, Flame, Check, Clock, MessageSquareText } from 'lucide-react';
 import {
   collection,
   db,
@@ -237,6 +237,20 @@ export function KitchenView({
                         </div>
                       ))}
                     </div>
+
+                    {order.kitchenNote && (
+                      <div className="rounded-2xl bg-[#F4C462]/15 border-2 border-[#F4C462] p-3.5 flex items-start gap-2.5">
+                        <MessageSquareText className="w-6 h-6 text-[#F4C462] shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#F4C462]">
+                            {t('noteForKitchen')}
+                          </p>
+                          <p className="font-display text-lg sm:text-xl font-extrabold text-white leading-snug break-words">
+                            {order.kitchenNote}
+                          </p>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="pt-2">

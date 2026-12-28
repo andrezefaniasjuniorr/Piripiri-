@@ -1,6 +1,6 @@
 self.addEventListener('push', (event) => {
   let payload = {
-    title: 'Piri Piri Chicken Tofo',
+    title: 'Peri Peri Chicken Tofo',
     body: 'Novo pedido recebido!',
     url: '/',
   };
@@ -23,7 +23,7 @@ self.addEventListener('push', (event) => {
       vibrate: [320, 100, 320, 100, 500],
       requireInteraction: true,
       renotify: true,
-      tag: 'piripiri-order-alert',
+      tag: 'periperi-order-alert',
       data: { url: payload.url || '/' },
     })
   );

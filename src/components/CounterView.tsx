@@ -19,6 +19,10 @@ import {
   Coffee,
   Layers,
   Power,
+  UserCircle2,
+  Lock,
+  MessageSquareText,
+  X,
 } from 'lucide-react';
 import {
   collection,
@@ -34,6 +38,9 @@ import {
   logAudit,
   formatMT,
   formatTime,
+  where,
+  createNameChangeRequest,
+  markNameChangeApplied,
 } from '../lib/backend';
 import {
   getCutLabel,
@@ -66,6 +73,7 @@ import {
   ProductSection,
   RestaurantSettings,
   UserProfile,
+  NameChangeRequest,
 } from '../types';
 import { BrandLogo, ProductImage } from './BrandVisuals';
 import { ChatDrawer } from './ChatDrawer';
@@ -77,6 +85,32 @@ interface CounterViewProps {
   currentUser: UserProfile;
   onLogout: () => void;
   embeddedInOwner?: boolean;
+}
+
+const COUNTER_DEVICE_ID_KEY = 'ppt_counter_device_id';
+const COUNTER_PROFILE_NAME_KEY = 'ppt_counter_profile_name';
+
+function getOrCreateDeviceId(): string {
+  if (typeof window === 'undefined') return 'dev_ssr';
+  try {
+    let id = localStorage.getItem(COUNTER_DEVICE_ID_KEY);
+    if (!id) {
+      id = `dev_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+      localStorage.setItem(COUNTER_DEVICE_ID_KEY, id);
+    }
+    return id;
+  } catch {
+    return 'dev_local';
+  }
+}
+
+function readSavedCounterName(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return localStorage.getItem(COUNTER_PROFILE_NAME_KEY) || '';
+  } catch {
+    return '';
+  }
 }
 
 function getCartKey(productId: string, cut?: ChickenCut): string {
@@ -104,8 +138,22 @@ export function CounterView({
   const [orderType, setOrderType] = useState<OrderType>('mesa');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Dinheiro');
   const [tableOrName, setTableOrName] = useState('');
+  const [kitchenNote, setKitchenNote] = useState('');
   const [sending, setSending] = useState(false);
   const [posError, setPosError] = useState('');
+
+  // Device-locked cashier profile state
+  const [deviceId] = useState<string>(() => getOrCreateDeviceId());
+  const [savedCashierName, setSavedCashierName] = useState<string>(() => readSavedCounterName());
+  const [profileOpen, setProfileOpen] = useState<boolean>(
+    () => !embeddedInOwner && !readSavedCounterName()
+  );
+  const [nameDraft, setNameDraft] = useState('');
+  const [requestedNewName, setRequestedNewName] = useState('');
+  const [requestedReason, setRequestedReason] = useState('');
+  const [requestSubmitting, setRequestSubmitting] = useState(false);
+  const [deviceRequests, setDeviceRequests] = useState<NameChangeRequest[]>([]);
+  const [profileBanner, setProfileBanner] = useState<string>('');
 
   const [orders, setOrders] = useState<Order[]>([]);
   const [soundReady, setSoundReady] = useState(getAudioUnlockedState());
@@ -117,6 +165,90 @@ export function CounterView({
 
   const knownOrderIdsRef = useRef<Set<string>>(new Set());
   const firstSnapshotRef = useRef(true);
+
+  const effectiveCashierName = !embeddedInOwner && savedCashierName ? savedCashierName : currentUser.name;
+  const effectiveActor: UserProfile = useMemo(
+    () => ({ ...currentUser, name: effectiveCashierName }),
+    [currentUser, effectiveCashierName]
+  );
+
+  // Listen to name change requests for this device
+  useEffect(() => {
+    if (embeddedInOwner) return;
+    const q = query(collection(db, 'nameChangeRequests'), where('deviceId', '==', deviceId));
+    const unsub = onSnapshot(q, (snap) => {
+      const list: NameChangeRequest[] = snap.docs
+        .map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<NameChangeRequest, 'id'>),
+        }))
+        .sort((a, b) => b.createdAt - a.createdAt);
+
+      setDeviceRequests(list);
+
+      const approvedToApply = list.find((r) => r.status === 'aprovado' && !r.applied);
+      if (approvedToApply) {
+        try {
+          localStorage.setItem(COUNTER_PROFILE_NAME_KEY, approvedToApply.requestedName);
+        } catch {
+          // ignore
+        }
+        setSavedCashierName(approvedToApply.requestedName);
+        setProfileBanner(`${t('nameChangeApproved')} (${approvedToApply.requestedName})`);
+        markNameChangeApplied(approvedToApply.id).catch(() => {});
+        setTimeout(() => setProfileBanner(''), 4500);
+      }
+    });
+    return () => unsub();
+  }, [deviceId, embeddedInOwner, t]);
+
+  const pendingNameRequest = useMemo(
+    () => deviceRequests.find((r) => r.status === 'pendente') || null,
+    [deviceRequests]
+  );
+  const latestRejectedRequest = useMemo(() => {
+    const first = deviceRequests[0];
+    return first && first.status === 'recusado' ? first : null;
+  }, [deviceRequests]);
+
+  const handleSaveInitialProfileName = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = nameDraft.trim();
+    if (!trimmed) return;
+    try {
+      localStorage.setItem(COUNTER_PROFILE_NAME_KEY, trimmed);
+    } catch {
+      // ignore
+    }
+    setSavedCashierName(trimmed);
+    setNameDraft('');
+    setProfileBanner(t('saved'));
+    setTimeout(() => setProfileBanner(''), 2500);
+    setProfileOpen(false);
+  };
+
+  const handleSendNameChangeRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const nextName = requestedNewName.trim();
+    if (!nextName || !savedCashierName || pendingNameRequest || requestSubmitting) return;
+    setRequestSubmitting(true);
+    try {
+      await createNameChangeRequest({
+        deviceId,
+        userId: currentUser.uid,
+        email: currentUser.email,
+        currentName: savedCashierName,
+        requestedName: nextName,
+        reason: requestedReason,
+      });
+      setRequestedNewName('');
+      setRequestedReason('');
+      setProfileBanner(t('pendingApproval'));
+      setTimeout(() => setProfileBanner(''), 3500);
+    } finally {
+      setRequestSubmitting(false);
+    }
+  };
 
   useEffect(() => {
     const q = query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(80));
@@ -285,7 +417,7 @@ export function CounterView({
     await updateDoc(doc(db, 'products', p.id), { tempSoldOut: next });
     await logAudit(
       next ? 'Marcar Esgotado' : 'Reativar Item',
-      currentUser,
+      effectiveActor,
       p.name,
       p.id
     );
@@ -310,20 +442,22 @@ export function CounterView({
           tableOrName.trim() ||
           (orderType === 'mesa' ? t('table') : orderType === 'levar' ? t('counter') : t('delivery')),
         customerPhone: '',
-        createdBy: currentUser.name,
+        kitchenNote: kitchenNote.trim(),
+        createdBy: effectiveCashierName,
         createdByRole: currentUser.role,
         deductStockImmediately: true,
       });
 
       await logAudit(
         'Pedido Balcão',
-        currentUser,
-        `${created.orderNumber} · ${formatMT(posTotal)} (${paymentMethod})`,
+        effectiveActor,
+        `${created.orderNumber} · ${formatMT(posTotal)} (${paymentMethod})${kitchenNote.trim() ? ` · ${kitchenNote.trim()}` : ''}`,
         created.id
       );
 
       setPosCart({});
       setTableOrName('');
+      setKitchenNote('');
     } catch (err: unknown) {
       setPosError((err as Error).message || 'Erro');
     } finally {
@@ -333,20 +467,20 @@ export function CounterView({
 
   const handleConfirmPayment = async (order: Order) => {
     const mins = selectedTimeByOrder[order.id] || 30;
-    await confirmClientPaymentTransaction(order.id, mins, currentUser);
+    await confirmClientPaymentTransaction(order.id, mins, effectiveActor);
   };
 
   const handleRequestCancel = async () => {
     if (!cancelModalOrder || !cancelReason.trim()) return;
     await updateDoc(doc(db, 'orders', cancelModalOrder.id), {
       cancelRequested: true,
-      cancelRequestBy: currentUser.name,
+      cancelRequestBy: effectiveCashierName,
       cancelRequestReason: cancelReason.trim(),
       cancelRequestedAt: Date.now(),
     });
     await logAudit(
       'Pedir Cancelamento',
-      currentUser,
+      effectiveActor,
       `${cancelModalOrder.orderNumber} · ${cancelReason.trim()}`,
       cancelModalOrder.id
     );
@@ -405,6 +539,21 @@ export function CounterView({
               )}
 
               <button
+                type="button"
+                onClick={() => setProfileOpen(true)}
+                className={`min-h-[40px] px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition-colors ${
+                  !savedCashierName
+                    ? 'bg-[#F4C462] border-[#F4C462] text-[#08080A] animate-pulse'
+                    : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
+                }`}
+              >
+                <UserCircle2 className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline max-w-[110px] truncate">
+                  {savedCashierName || t('profile')}
+                </span>
+              </button>
+
+              <button
                 onClick={handleEnableSound}
                 className={`min-h-[40px] px-3 rounded-xl font-bold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                   soundReady
@@ -449,6 +598,16 @@ export function CounterView({
             {soundReady ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
             {soundReady ? t('soundOn') : t('enableSound')}
           </button>
+        </div>
+      )}
+
+      {/* Profile Notification Toast */}
+      {profileBanner && (
+        <div className="max-w-[1600px] mx-auto px-4 pt-3">
+          <div className="rounded-xl bg-emerald-500/15 border border-emerald-500/40 px-4 py-2 text-xs font-bold text-emerald-300 flex items-center gap-2">
+            <Check className="w-4 h-4 shrink-0" />
+            <span>{profileBanner}</span>
+          </div>
         </div>
       )}
 
@@ -777,6 +936,50 @@ export function CounterView({
               className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#FF5500]"
             />
 
+            {/* Message / Note for Kitchen */}
+            <div className="rounded-xl bg-[#08080A] border border-[#F4C462]/25 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-bold text-[#F4C462] flex items-center gap-1.5">
+                  <MessageSquareText className="w-4 h-4 shrink-0" />
+                  {t('kitchenNote')}
+                </label>
+                {kitchenNote && (
+                  <button
+                    type="button"
+                    onClick={() => setKitchenNote('')}
+                    className="text-[11px] text-white/45 hover:text-white"
+                  >
+                    {t('clear')}
+                  </button>
+                )}
+              </div>
+              <textarea
+                rows={2}
+                value={kitchenNote}
+                onChange={(e) => setKitchenNote(e.target.value)}
+                placeholder={t('kitchenNotePlaceholder')}
+                className="w-full px-3 py-2 rounded-lg bg-[#121318] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-[#F4C462] resize-none"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {[t('noSpicy'), t('extraSpicy'), t('wellDone'), t('cutIn4'), t('packToGo')].map(
+                  (chip) => (
+                    <button
+                      key={chip}
+                      type="button"
+                      onClick={() =>
+                        setKitchenNote((prev) =>
+                          prev.includes(chip) ? prev : prev ? `${prev}, ${chip}` : chip
+                        )
+                      }
+                      className="h-7 px-2.5 rounded-lg bg-white/5 hover:bg-[#F4C462]/20 border border-white/10 text-[11px] font-semibold text-white/80 hover:text-[#F4C462] transition-colors"
+                    >
+                      + {chip}
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+
             {posError && (
               <p className="text-xs text-red-400 bg-red-500/10 rounded-xl px-3 py-2">{posError}</p>
             )}
@@ -864,6 +1067,13 @@ export function CounterView({
                         </div>
                       ))}
                     </div>
+
+                    {order.kitchenNote && (
+                      <div className="rounded-xl bg-[#F4C462]/10 border border-[#F4C462]/40 px-3 py-2 flex items-start gap-2 text-xs text-[#F4C462]">
+                        <MessageSquareText className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span className="font-semibold">{order.kitchenNote}</span>
+                      </div>
+                    )}
 
                     {isWaitingPay && (
                       <div className="rounded-xl bg-[#08080A] border border-[#FF5500]/40 p-3 space-y-2.5">
@@ -965,10 +1175,124 @@ export function CounterView({
       {chatOrder && (
         <ChatDrawer
           order={chatOrder}
-          currentUser={currentUser}
+          currentUser={effectiveActor}
           roleView="balcao"
           onClose={() => setChatOrder(null)}
         />
+      )}
+
+      {/* Cashier Profile Modal (device-locked name + owner approval flow) */}
+      {profileOpen && !embeddedInOwner && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="w-full sm:max-w-md bg-[#121318] border border-white/15 rounded-t-3xl sm:rounded-3xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-[#0EA5E9]/15 border border-[#0EA5E9]/40 flex items-center justify-center">
+                  <UserCircle2 className="w-5 h-5 text-[#0EA5E9]" />
+                </div>
+                <div>
+                  <h3 className="font-display text-base font-bold text-white">
+                    {t('counterProfile')}
+                  </h3>
+                  <p className="text-[11px] text-white/50 truncate">{currentUser.email}</p>
+                </div>
+              </div>
+              {savedCashierName && (
+                <button
+                  type="button"
+                  onClick={() => setProfileOpen(false)}
+                  className="w-9 h-9 rounded-xl bg-white/5 hover:bg-white/10 text-white/60 hover:text-white flex items-center justify-center"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            {!savedCashierName ? (
+              <form onSubmit={handleSaveInitialProfileName} className="space-y-3">
+                <p className="text-xs text-white/70">{t('enterYourName')}</p>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  placeholder={t('yourName')}
+                  className="w-full min-h-[48px] px-4 rounded-xl bg-[#08080A] border border-white/15 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#FF5500]"
+                />
+                <p className="text-[11px] text-[#F4C462] flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  {t('nameLockedDesc')}
+                </p>
+                <button
+                  type="submit"
+                  className="w-full min-h-[48px] rounded-xl bg-[#FF5500] hover:bg-[#E04B00] text-white font-bold text-sm"
+                >
+                  {t('saveProfileName')}
+                </button>
+              </form>
+            ) : (
+              <div className="space-y-4">
+                {/* Locked Name Display */}
+                <div className="rounded-2xl bg-[#08080A] border border-white/10 p-4 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] text-white/50">
+                    <span>{t('nameLockedHint')}</span>
+                    <Lock className="w-3.5 h-3.5 text-[#F4C462]" />
+                  </div>
+                  <p className="font-display text-lg font-extrabold text-white">
+                    {savedCashierName}
+                  </p>
+                  <p className="text-[11px] text-white/45">{t('nameLockedDesc')}</p>
+                </div>
+
+                {/* Request Name Change Flow */}
+                {pendingNameRequest ? (
+                  <div className="rounded-2xl bg-[#F4C462]/10 border border-[#F4C462]/40 p-4 space-y-1.5 text-xs">
+                    <p className="font-bold text-[#F4C462] flex items-center gap-1.5">
+                      <Clock className="w-4 h-4 shrink-0" />
+                      {t('pendingApproval')}
+                    </p>
+                    <p className="text-white/85 font-semibold">
+                      {pendingNameRequest.currentName} → {pendingNameRequest.requestedName}
+                    </p>
+                  </div>
+                ) : (
+                  <form onSubmit={handleSendNameChangeRequest} className="space-y-3 pt-1">
+                    {latestRejectedRequest && (
+                      <p className="text-xs font-semibold text-red-400 bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2">
+                        {t('nameChangeRejected')}: {latestRejectedRequest.requestedName}
+                      </p>
+                    )}
+                    <h4 className="text-xs font-bold text-white/80">{t('requestNameChange')}</h4>
+                    <input
+                      type="text"
+                      required
+                      value={requestedNewName}
+                      onChange={(e) => setRequestedNewName(e.target.value)}
+                      placeholder={t('newNamePlaceholder')}
+                      className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#08080A] border border-white/15 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#0EA5E9]"
+                    />
+                    <input
+                      type="text"
+                      value={requestedReason}
+                      onChange={(e) => setRequestedReason(e.target.value)}
+                      placeholder={t('reasonPlaceholder')}
+                      className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#08080A] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-[#0EA5E9]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!requestedNewName.trim() || requestSubmitting}
+                      className="w-full min-h-[46px] rounded-xl bg-[#0EA5E9] hover:bg-[#0284C7] disabled:opacity-40 text-white font-bold text-sm flex items-center justify-center gap-2"
+                    >
+                      <Send className="w-4 h-4" />
+                      {requestSubmitting ? t('sending') : t('sendRequest')}
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {cancelModalOrder && (

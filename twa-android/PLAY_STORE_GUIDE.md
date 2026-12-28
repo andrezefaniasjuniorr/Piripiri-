@@ -1,4 +1,4 @@
-# Publicar Piri Piri Chicken Tofo na Play Store (4 Passos)
+# Publicar Peri Peri Chicken Tofo na Play Store (4 Passos)
 
 Configuração do App:
 - **Package**: `com.piripirichicken.tofo`
@@ -35,9 +35,9 @@ Configuração do App:
 ---
 
 ## Passo 4 — Submeter na Play Console
-1. Cria a app **Piri Piri Chicken Tofo** na Play Console (categoria: *Food & Drink*, gratuita).
+1. Cria a app **Peri Peri Chicken Tofo** na Play Console (categoria: *Food & Drink*, gratuita).
 2. Carrega `app-release-bundle.aab` em **Production** (ou **Internal testing** para testar primeiro).
 3. Preenche screenshots do telemóvel (menu dark, stock e checkout M-Pesa), ícone 512x512 (`public/pwa-512x512.png`) e descrição curta PT/EN:
-   - **PT**: *Piri Piri Chicken Tofo — Pede frango na brasa, bebidas e combos na Praia do Tofo, Inhambane.*
-   - **EN**: *Piri Piri Chicken Tofo — Order flame-grilled chicken, drinks, and combos in Tofo Beach, Mozambique.*
+   - **PT**: *Peri Peri Chicken Tofo — Pede frango na brasa, bebidas e combos na Praia do Tofo, Inhambane.*
+   - **EN**: *Peri Peri Chicken Tofo — Order flame-grilled chicken, drinks, and combos in Tofo Beach, Mozambique.*
 4. Envia para revisão e publica.

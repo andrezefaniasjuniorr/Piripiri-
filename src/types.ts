@@ -93,6 +93,7 @@ export interface Order {
   customerPhone: string;
   deliveryZone?: string;
   address?: string;
+  kitchenNote?: string;
   estimatedTime?: number;
   createdAt: number;
   createdBy: string;
@@ -176,4 +177,19 @@ export interface DailyClose {
   stockSnapshot: Array<{ id: string; name: string; stock: number }>;
   closedBy: string;
   createdAt: number;
+}
+
+export interface NameChangeRequest {
+  id: string;
+  deviceId: string;
+  userId: string;
+  email: string;
+  currentName: string;
+  requestedName: string;
+  reason?: string;
+  status: 'pendente' | 'aprovado' | 'recusado';
+  applied?: boolean;
+  createdAt: number;
+  reviewedAt?: number;
+  reviewedBy?: string;
 }

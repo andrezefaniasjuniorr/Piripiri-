@@ -8,6 +8,7 @@ import {
   doc,
   getAuthorizedTeamRole,
   getDoc,
+  normalizeBrandName,
   onAuthStateChanged,
   onSnapshot,
   setDoc,
@@ -63,10 +64,14 @@ function AppContent() {
   const [showAuthScreen, setShowAuthScreen] = useState(false);
   const [authInitialMode, setAuthInitialMode] = useState<'cliente' | 'equipa'>('cliente');
 
-  const [settings, setSettings] = useState<RestaurantSettings>(() => ({
-    ...DEFAULT_SETTINGS,
-    ...readCachedJson<Partial<RestaurantSettings>>('ppt_cached_settings', {}),
-  }));
+  const [settings, setSettings] = useState<RestaurantSettings>(() => {
+    const cached = readCachedJson<Partial<RestaurantSettings>>('ppt_cached_settings', {});
+    return {
+      ...DEFAULT_SETTINGS,
+      ...cached,
+      restaurantName: normalizeBrandName(cached.restaurantName || DEFAULT_SETTINGS.restaurantName),
+    };
+  });
   const [chickenStock, setChickenStock] = useState<ChickenStock>(() => ({
     ...DEFAULT_CHICKEN_STOCK,
     ...readCachedJson<Partial<ChickenStock>>('ppt_cached_chicken', {}),
@@ -85,7 +90,12 @@ function AppContent() {
   useEffect(() => {
     const unsubSettings = onSnapshot(doc(db, 'settings', 'main'), (snap) => {
       if (snap.exists()) {
-        const next = { ...DEFAULT_SETTINGS, ...(snap.data() as Partial<RestaurantSettings>) };
+        const data = snap.data() as Partial<RestaurantSettings>;
+        const next = {
+          ...DEFAULT_SETTINGS,
+          ...data,
+          restaurantName: normalizeBrandName(data.restaurantName || DEFAULT_SETTINGS.restaurantName),
+        };
         setSettings(next);
         writeCachedJson('ppt_cached_settings', next);
       } else {

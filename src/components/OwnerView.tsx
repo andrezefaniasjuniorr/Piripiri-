@@ -22,6 +22,9 @@ import {
   CalendarCheck,
   MessageCircle,
   Edit3,
+  RotateCcw,
+  UserCheck,
+  MessageSquareText,
 } from 'lucide-react';
 import {
   addDoc,
@@ -42,6 +45,8 @@ import {
   setDoc,
   setMorningChickens,
   updateDoc,
+  approveNameChangeRequest,
+  rejectNameChangeRequest,
 } from '../lib/backend';
 import { getFoodSlotLabel, LangSwitchButton, useLang } from '../lib/i18n';
 import { getFoodSlotOrder, getProductSection } from '../lib/chickenRules';
@@ -61,11 +66,13 @@ import {
   ProductSection,
   RestaurantSettings,
   UserProfile,
+  NameChangeRequest,
 } from '../types';
 import { BrandLogo, ProductImage } from './BrandVisuals';
 import { CounterView } from './CounterView';
 import { KitchenView } from './KitchenView';
 import { ChatDrawer } from './ChatDrawer';
+import { ResetDataModal } from './ResetDataModal';
 
 interface OwnerViewProps {
   settings: RestaurantSettings;
@@ -100,6 +107,8 @@ export function OwnerView({
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [dailyCloses, setDailyCloses] = useState<DailyClose[]>([]);
+  const [nameRequests, setNameRequests] = useState<NameChangeRequest[]>([]);
+  const [resetModalOpen, setResetModalOpen] = useState(false);
   const [chatOrder, setChatOrder] = useState<Order | null>(null);
 
   // Chicken morning stock form
@@ -187,11 +196,21 @@ export function OwnerView({
       }
     );
 
+    const unsubNameReqs = onSnapshot(
+      query(collection(db, 'nameChangeRequests'), orderBy('createdAt', 'desc'), limit(50)),
+      (snap) => {
+        setNameRequests(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NameChangeRequest, 'id'>) }))
+        );
+      }
+    );
+
     return () => {
       unsubOrders();
       unsubUsers();
       unsubLogs();
       unsubCloses();
+      unsubNameReqs();
     };
   }, []);
 
@@ -225,6 +244,11 @@ export function OwnerView({
   const cancelRequestCount = useMemo(
     () => orders.filter((o) => o.cancelRequested && o.status !== 'cancelado').length,
     [orders]
+  );
+
+  const pendingNameRequests = useMemo(
+    () => nameRequests.filter((r) => r.status === 'pendente'),
+    [nameRequests]
   );
 
   // Today's analytics
@@ -555,7 +579,7 @@ export function OwnerView({
     { key: 'stock', label: t('stock'), Icon: Layers, badge: lowDrinkCount + chickenLowAlertCount },
     { key: 'pedidos', label: t('orders'), Icon: ShoppingBag, badge: cancelRequestCount },
     { key: 'relatorios', label: t('reports'), Icon: BarChart3 },
-    { key: 'equipa', label: t('team'), Icon: Users },
+    { key: 'equipa', label: t('team'), Icon: Users, badge: pendingNameRequests.length },
     { key: 'config', label: t('config'), Icon: Settings },
     { key: 'balcao', label: t('counter'), Icon: Store },
     { key: 'cozinha', label: t('kitchen'), Icon: Flame },
@@ -634,6 +658,20 @@ export function OwnerView({
       {tab !== 'balcao' && tab !== 'cozinha' && (
         <main className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
           {/* LIVE ALERTS BANNER */}
+          {pendingNameRequests.length > 0 && tab !== 'equipa' && (
+            <button
+              type="button"
+              onClick={() => setTab('equipa')}
+              className="w-full rounded-2xl bg-[#0EA5E9]/15 border border-[#0EA5E9]/50 px-4 py-3 flex items-center justify-between gap-3 text-xs font-bold text-[#0EA5E9] hover:bg-[#0EA5E9]/20 transition-colors"
+            >
+              <span className="flex items-center gap-2">
+                <UserCheck className="w-4 h-4 shrink-0" />
+                {t('nameRequests')} ({pendingNameRequests.length})
+              </span>
+              <span className="text-white/80 underline">{t('approve')}</span>
+            </button>
+          )}
+
           {(chickenStock.peitosLeft <= 5 || chickenStock.coxasLeft <= 5) &&
             chickenStock.chickensToday > 0 && (
               <div className="rounded-2xl bg-red-950/40 border border-red-500/60 px-4 py-3 flex flex-wrap items-center gap-4 text-xs font-bold text-red-300">
@@ -1119,6 +1157,13 @@ export function OwnerView({
                         ))}
                       </div>
 
+                      {order.kitchenNote && (
+                        <div className="rounded-xl bg-[#F4C462]/10 border border-[#F4C462]/35 px-3 py-1.5 flex items-start gap-2 text-xs text-[#F4C462]">
+                          <MessageSquareText className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          <span className="font-semibold">{order.kitchenNote}</span>
+                        </div>
+                      )}
+
                       {order.cancelRequested && order.status !== 'cancelado' && (
                         <div className="rounded-xl bg-[#08080A] border border-red-500/40 p-3 space-y-2.5">
                           <p className="text-xs text-red-300 font-semibold">
@@ -1186,13 +1231,23 @@ export function OwnerView({
             <div className="space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h2 className="font-display text-lg font-bold text-white">{t('reports')}</h2>
-                <button
-                  onClick={handleCloseDay}
-                  className="min-h-[46px] px-5 rounded-xl bg-[#F4C462] hover:bg-[#E5B552] text-[#08080A] text-xs font-extrabold flex items-center gap-2"
-                >
-                  <CalendarCheck className="w-4 h-4" />
-                  {t('closeDay')}
-                </button>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setResetModalOpen(true)}
+                    className="min-h-[46px] px-4 rounded-xl bg-red-600/15 hover:bg-red-600/25 border border-red-500/45 text-red-300 text-xs font-extrabold flex items-center gap-2 transition-colors"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    {t('resetData')}
+                  </button>
+                  <button
+                    onClick={handleCloseDay}
+                    className="min-h-[46px] px-5 rounded-xl bg-[#F4C462] hover:bg-[#E5B552] text-[#08080A] text-xs font-extrabold flex items-center gap-2"
+                  >
+                    <CalendarCheck className="w-4 h-4" />
+                    {t('closeDay')}
+                  </button>
+                </div>
               </div>
 
               {/* Sales Summary + Balcão vs Online */}
@@ -1331,6 +1386,99 @@ export function OwnerView({
 
           {/* 5. EQUIPA & UTILIZADORES */}
           {tab === 'equipa' && (
+            <div className="space-y-6">
+              {/* Name Change Approval Requests Card */}
+              <div className="rounded-2xl bg-[#121318] border border-[#0EA5E9]/35 p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-display text-base font-bold text-white flex items-center gap-2">
+                    <UserCheck className="w-5 h-5 text-[#0EA5E9]" />
+                    {t('nameRequests')}
+                    {pendingNameRequests.length > 0 && (
+                      <span className="px-2 py-0.5 rounded-lg bg-red-600 text-white font-mono-num text-xs font-bold">
+                        {pendingNameRequests.length}
+                      </span>
+                    )}
+                  </h3>
+                </div>
+
+                {nameRequests.length === 0 ? (
+                  <p className="text-xs text-white/45">{t('noNameRequests')}</p>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {nameRequests.slice(0, 12).map((req) => (
+                      <div
+                        key={req.id}
+                        className={`rounded-2xl p-4 border space-y-3 ${
+                          req.status === 'pendente'
+                            ? 'bg-[#0C1622] border-[#0EA5E9]/50'
+                            : 'bg-[#08080A] border-white/10 opacity-75'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-sm font-extrabold text-white">
+                              {req.currentName}{' '}
+                              <span className="text-[#FF5500] mx-1">→</span>{' '}
+                              <span className="text-[#F4C462]">{req.requestedName}</span>
+                            </p>
+                            <p className="text-[11px] text-white/50 truncate mt-0.5">
+                              {req.email} · {formatTime(req.createdAt)}
+                            </p>
+                            {req.reason && (
+                              <p className="text-xs text-white/75 mt-1.5">“{req.reason}”</p>
+                            )}
+                          </div>
+                          {req.status !== 'pendente' && (
+                            <span
+                              className={`text-[11px] font-bold shrink-0 ${
+                                req.status === 'aprovado' ? 'text-emerald-400' : 'text-red-400'
+                              }`}
+                            >
+                              {req.status === 'aprovado' ? t('approve') : t('reject')}
+                            </span>
+                          )}
+                        </div>
+
+                        {req.status === 'pendente' && (
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                approveNameChangeRequest(
+                                  req.id,
+                                  req.requestedName,
+                                  req.currentName,
+                                  currentUser
+                                )
+                              }
+                              className="flex-1 min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                            >
+                              <Check className="w-4 h-4" />
+                              {t('approve')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                rejectNameChangeRequest(
+                                  req.id,
+                                  req.requestedName,
+                                  req.currentName,
+                                  currentUser
+                                )
+                              }
+                              className="flex-1 min-h-[42px] rounded-xl bg-red-600/20 hover:bg-red-600/35 border border-red-500/40 text-red-300 text-xs font-bold flex items-center justify-center gap-1.5"
+                            >
+                              <X className="w-4 h-4" />
+                              {t('reject')}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               <div className="lg:col-span-5 rounded-2xl bg-[#121318] border border-white/10 p-5 space-y-4 h-fit">
                 <h3 className="font-display text-base font-bold text-white">Criar Conta Equipa</h3>
@@ -1468,6 +1616,7 @@ export function OwnerView({
                   )}
                 </div>
               </div>
+            </div>
             </div>
           )}
 
@@ -1857,6 +2006,18 @@ export function OwnerView({
           onClose={() => setChatOrder(null)}
         />
       )}
+
+      <ResetDataModal
+        open={resetModalOpen}
+        onClose={() => setResetModalOpen(false)}
+        currentUser={currentUser}
+        statsPreview={{
+          ordersCount: orders.length,
+          revenueMT: formatMT(todayStats.totalRevenue),
+          closesCount: dailyCloses.length,
+          soldPieces: chickenStock.soldPieces,
+        }}
+      />
     </div>
   );
 }

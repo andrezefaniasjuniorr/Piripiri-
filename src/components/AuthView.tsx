@@ -97,7 +97,7 @@ export function AuthView({
             <BrandLogo logoUrl={settings.logoUrl} name={settings.restaurantName} size="md" />
             <div className="min-w-0">
               <h1 className="font-display text-base sm:text-lg font-bold text-white leading-tight truncate">
-                {settings.restaurantName || 'Piri Piri Chicken Tofo'}
+                {settings.restaurantName || 'Peri Peri Chicken Tofo'}
               </h1>
               <p className="text-xs text-[#F4C462] truncate">{settings.location}</p>
             </div>

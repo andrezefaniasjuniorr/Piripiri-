@@ -66,7 +66,7 @@ export function MobileInstallBanner() {
         <div className="flex items-center gap-2 min-w-0">
           <img
             src="/pwa-192x192.png"
-            alt="Piri Piri Tofo"
+            alt="Peri Peri Tofo"
             className="w-8 h-8 rounded-lg shrink-0 border border-white/10"
           />
           <p className="text-xs font-bold text-white truncate">{t('addToHome')}</p>
@@ -133,7 +133,7 @@ function InstallGuideModal({
           <div className="flex items-center gap-2.5">
             <img
               src="/pwa-192x192.png"
-              alt="Piri Piri Tofo"
+              alt="Peri Peri Tofo"
               className="w-10 h-10 rounded-xl border border-white/10"
             />
             <h3 className="font-display text-base font-bold text-white">

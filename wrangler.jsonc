@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "piri-piri-chicken-tofo",
+  "name": "peri-peri-chicken-tofo",
   "compatibility_date": "2026-01-01",
   "assets": {
     "directory": "./dist",

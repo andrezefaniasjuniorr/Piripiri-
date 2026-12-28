@@ -24,6 +24,7 @@ import {
   where,
   limit,
   arrayUnion,
+  writeBatch,
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import {
@@ -77,8 +78,17 @@ export const secondaryAuth = getAuth(secondaryApp);
 export const db = getFirestore(app);
 export const storage = getStorage(app);
 
+export function normalizeBrandName(name?: string): string {
+  if (!name) return 'Peri Peri Chicken Tofo';
+  return name.replace(/Piri([\s-]+)Piri/gi, (match, sep: string) => {
+    if (match === match.toUpperCase()) return `PERI${sep}PERI`;
+    if (match === match.toLowerCase()) return `peri${sep}peri`;
+    return `Peri${sep}Peri`;
+  });
+}
+
 export const DEFAULT_SETTINGS: RestaurantSettings = {
-  restaurantName: 'Piri Piri Chicken Tofo',
+  restaurantName: 'Peri Peri Chicken Tofo',
   logoUrl: '',
   coverUrl: '',
   location: 'Praia do Tofo, Inhambane',
@@ -420,6 +430,7 @@ export async function createOrderTransaction(params: {
   customerPhone: string;
   deliveryZone?: string;
   address?: string;
+  kitchenNote?: string;
   createdBy: string;
   createdByRole: UserRole;
   deductStockImmediately: boolean;
@@ -501,6 +512,7 @@ export async function createOrderTransaction(params: {
       customerPhone: params.customerPhone,
       deliveryZone: params.deliveryZone || '',
       address: params.address || '',
+      ...(params.kitchenNote?.trim() ? { kitchenNote: params.kitchenNote.trim() } : {}),
       createdAt: now,
       createdBy: params.createdBy,
       createdByRole: params.createdByRole,
@@ -668,6 +680,140 @@ export async function sendChatMessage(
   );
 }
 
+export async function createNameChangeRequest(params: {
+  deviceId: string;
+  userId: string;
+  email: string;
+  currentName: string;
+  requestedName: string;
+  reason?: string;
+}): Promise<void> {
+  await addDoc(collection(db, 'nameChangeRequests'), {
+    deviceId: params.deviceId,
+    userId: params.userId,
+    email: params.email,
+    currentName: params.currentName.trim(),
+    requestedName: params.requestedName.trim(),
+    reason: params.reason?.trim() || '',
+    status: 'pendente',
+    applied: false,
+    createdAt: Date.now(),
+  });
+}
+
+export async function approveNameChangeRequest(
+  requestId: string,
+  requestedName: string,
+  currentName: string,
+  actor: UserProfile
+): Promise<void> {
+  await updateDoc(doc(db, 'nameChangeRequests', requestId), {
+    status: 'aprovado',
+    applied: false,
+    reviewedAt: Date.now(),
+    reviewedBy: actor.name,
+  });
+  await logAudit('Aprovar Troca Nome', actor, `${currentName} → ${requestedName}`, requestId);
+}
+
+export async function rejectNameChangeRequest(
+  requestId: string,
+  requestedName: string,
+  currentName: string,
+  actor: UserProfile
+): Promise<void> {
+  await updateDoc(doc(db, 'nameChangeRequests', requestId), {
+    status: 'recusado',
+    reviewedAt: Date.now(),
+    reviewedBy: actor.name,
+  });
+  await logAudit('Recusar Troca Nome', actor, `${currentName} → ${requestedName}`, requestId);
+}
+
+export async function markNameChangeApplied(requestId: string): Promise<void> {
+  await updateDoc(doc(db, 'nameChangeRequests', requestId), {
+    applied: true,
+  });
+}
+
+async function deleteCollectionInBatches(colName: string): Promise<number> {
+  const snap = await getDocs(collection(db, colName));
+  if (snap.empty) return 0;
+
+  let deleted = 0;
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < snap.docs.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    const slice = snap.docs.slice(i, i + CHUNK_SIZE);
+    slice.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+    deleted += slice.length;
+  }
+  return deleted;
+}
+
+export interface ResetDataOptions {
+  resetOrders: boolean;
+  resetDailyCloses: boolean;
+  resetChickenSold: boolean;
+  zeroChickenStock: boolean;
+  resetAuditLogs: boolean;
+}
+
+export async function resetSalesAndCounters(
+  options: ResetDataOptions,
+  actor: UserProfile
+): Promise<{ ordersDeleted: number; closesDeleted: number; logsDeleted: number }> {
+  let ordersDeleted = 0;
+  let closesDeleted = 0;
+  let logsDeleted = 0;
+
+  if (options.resetOrders) {
+    ordersDeleted = await deleteCollectionInBatches('orders');
+    await deleteCollectionInBatches('chats');
+    await setDoc(doc(db, 'settings', 'orderCounter'), { lastNumber: 0 }, { merge: true });
+  }
+
+  if (options.resetDailyCloses) {
+    closesDeleted = await deleteCollectionInBatches('dailyCloses');
+  }
+
+  if (options.resetChickenSold || options.zeroChickenStock) {
+    if (options.zeroChickenStock) {
+      await setDoc(doc(db, 'settings', 'chickenStock'), {
+        chickensToday: 0,
+        initialPeitos: 0,
+        initialCoxas: 0,
+        peitosLeft: 0,
+        coxasLeft: 0,
+        soldPieces: 0,
+        updatedAt: Date.now(),
+      } as ChickenStock);
+    } else {
+      await setDoc(
+        doc(db, 'settings', 'chickenStock'),
+        {
+          soldPieces: 0,
+          updatedAt: Date.now(),
+        },
+        { merge: true }
+      );
+    }
+  }
+
+  if (options.resetAuditLogs) {
+    logsDeleted = await deleteCollectionInBatches('auditLogs');
+  }
+
+  await logAudit(
+    'Resetar Dados',
+    actor,
+    `Pedidos: ${ordersDeleted} · Fechos: ${closesDeleted} · Logs: ${logsDeleted}`
+  );
+
+  return { ordersDeleted, closesDeleted, logsDeleted };
+}
+
 export {
   collection,
   doc,
@@ -684,5 +830,6 @@ export {
   limit,
   signOut,
   onAuthStateChanged,
+  writeBatch,
 };
 export type { User };

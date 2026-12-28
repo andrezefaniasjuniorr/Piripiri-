@@ -505,7 +505,7 @@ export function CustomerView({
           >
             <BrandLogo logoUrl={settings.logoUrl} name={settings.restaurantName} size="sm" />
             <span className="truncate max-w-[110px] sm:max-w-none">
-              {settings.restaurantName || 'Piri Piri Chicken Tofo'}
+              {settings.restaurantName || 'Peri Peri Chicken Tofo'}
             </span>
           </button>
 
@@ -586,7 +586,7 @@ export function CustomerView({
             <div className="absolute inset-x-0 bottom-0 p-4 sm:p-8 flex items-end justify-between gap-4">
               <div className="min-w-0">
                 <h1 className="font-display text-2xl sm:text-4xl font-extrabold text-white tracking-tight text-balance">
-                  {settings.restaurantName || 'Piri Piri Chicken Tofo'}
+                  {settings.restaurantName || 'Peri Peri Chicken Tofo'}
                 </h1>
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm text-white/75">
                   <span className="flex items-center gap-1 text-[#F4C462]">
@@ -1265,7 +1265,7 @@ export function CustomerView({
       )}
 
       <footer className="max-w-7xl mx-auto px-4 sm:px-8 pt-8 pb-6 border-t border-white/5 flex items-center justify-between text-xs text-white/35">
-        <span>{settings.restaurantName || 'Piri Piri Chicken Tofo'}</span>
+        <span>{settings.restaurantName || 'Peri Peri Chicken Tofo'}</span>
         {!currentUser && (
           <button
             onClick={() => onRequireAuth('equipa')}

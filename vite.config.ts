@@ -25,10 +25,10 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Piri Piri Chicken Tofo',
-          short_name: 'Piri Piri Tofo',
+          name: 'Peri Peri Chicken Tofo',
+          short_name: 'Peri Peri Tofo',
           description:
-            'Frango na brasa piri-piri frente ao mar na Praia do Tofo, Inhambane. Sabores da praia e pedidos online.',
+            'Frango na brasa peri-peri frente ao mar na Praia do Tofo, Inhambane. Sabores da praia e pedidos online.',
           start_url: '/',
           scope: '/',
           display: 'standalone',
