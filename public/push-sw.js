@@ -1,8 +1,9 @@
 self.addEventListener('push', (event) => {
   let payload = {
     title: 'Peri Peri Chicken Tofo',
-    body: 'Novo pedido recebido!',
+    body: 'Novo alerta recebido!',
     url: '/',
+    tag: `periperi-alert-${Date.now()}`,
   };
   try {
     if (event.data) {
@@ -21,9 +22,32 @@ self.addEventListener('push', (event) => {
       icon: '/pwa-192x192.png',
       badge: '/pwa-192x192.png',
       vibrate: [320, 100, 320, 100, 500],
+      silent: false,
       requireInteraction: true,
       renotify: true,
-      tag: 'periperi-order-alert',
+      tag: payload.tag || `periperi-alert-${Date.now()}`,
+      timestamp: Date.now(),
+      data: { url: payload.url || '/' },
+    })
+  );
+});
+
+self.addEventListener('message', (event) => {
+  if (!event.data || event.data.type !== 'SHOW_BG_NOTIFICATION') return;
+  const payload = event.data.payload || {};
+  event.waitUntil(
+    self.registration.showNotification(payload.title || 'Peri Peri Chicken Tofo', {
+      body: payload.body || '',
+      icon: '/pwa-192x192.png',
+      badge: '/pwa-192x192.png',
+      vibrate: payload.urgent
+        ? [350, 100, 350, 100, 500]
+        : [180, 80, 220],
+      silent: false,
+      requireInteraction: Boolean(payload.urgent),
+      renotify: true,
+      tag: payload.tag || `periperi-${Date.now()}`,
+      timestamp: Date.now(),
       data: { url: payload.url || '/' },
     })
   );
@@ -36,7 +60,11 @@ self.addEventListener('notificationclick', (event) => {
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
         if ('focus' in client) {
-          return client.focus();
+          client.focus();
+          if ('navigate' in client && targetUrl && targetUrl !== '/') {
+            return client.navigate(targetUrl).catch(() => client);
+          }
+          return client;
         }
       }
       if (self.clients.openWindow) {

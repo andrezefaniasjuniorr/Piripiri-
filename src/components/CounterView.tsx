@@ -41,6 +41,7 @@ import {
   doc,
   createOrderTransaction,
   confirmClientPaymentTransaction,
+  getFriendlyErrorMessage,
   logAudit,
   formatMT,
   formatTime,
@@ -66,6 +67,8 @@ import {
   getAudioUnlockedState,
   playChatPing,
   playLoudOrderAlert,
+  sendSystemBackgroundNotification,
+  sendSystemMessageNotification,
   sendSystemOrderNotification,
   unlockAudioEngine,
 } from '../lib/sound';
@@ -339,6 +342,11 @@ export function CounterView({
             );
           } else {
             setLiveToast({ text: t('clientPaidAlert') });
+            sendSystemBackgroundNotification({
+              title: 'Peri Peri Chicken Tofo',
+              body: t('clientPaidAlert'),
+              urgent: true,
+            });
           }
         }
       }
@@ -420,6 +428,7 @@ export function CounterView({
           orderId: info.orderId,
           channel: info.channel,
         });
+        sendSystemMessageNotification(info.sender, info.text);
       }
 
       setChatByOrder(map);
@@ -615,7 +624,7 @@ export function CounterView({
       setTableOrName('');
       setKitchenNote('');
     } catch (err: unknown) {
-      setPosError((err as Error).message || 'Erro');
+      setPosError(getFriendlyErrorMessage(err));
     } finally {
       setSending(false);
     }
@@ -626,7 +635,7 @@ export function CounterView({
     try {
       await claimOrderTransaction(order.id, effectiveActor, effectiveActorKey);
     } catch (err: unknown) {
-      setActionError((err as Error).message || 'Erro');
+      setActionError(getFriendlyErrorMessage(err));
       setTimeout(() => setActionError(''), 3500);
     }
   };
@@ -637,7 +646,7 @@ export function CounterView({
       const mins = selectedTimeByOrder[order.id] || 30;
       await confirmClientPaymentTransaction(order.id, mins, effectiveActor, effectiveActorKey);
     } catch (err: unknown) {
-      setActionError((err as Error).message || 'Erro');
+      setActionError(getFriendlyErrorMessage(err));
       setTimeout(() => setActionError(''), 3500);
     }
   };

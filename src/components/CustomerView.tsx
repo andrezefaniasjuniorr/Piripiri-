@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   ShoppingBag,
@@ -22,6 +22,8 @@ import {
   Coffee,
   Layers,
   AlertTriangle,
+  Bell,
+  BellRing,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -35,7 +37,15 @@ import {
   createOrderTransaction,
   formatMT,
   formatTime,
+  getFriendlyErrorMessage,
 } from '../lib/backend';
+import {
+  getNotificationPermissionState,
+  playChatPing,
+  sendSystemMessageNotification,
+  sendSystemStatusNotification,
+  unlockAudioEngine,
+} from '../lib/sound';
 import {
   getCutLabel,
   getFoodSlotLabel,
@@ -88,8 +98,16 @@ export function CustomerView({
   onRequireAuth,
   onLogout,
 }: CustomerViewProps) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [tab, setTab] = useState<'menu' | 'pedidos'>('menu');
+  const [alertsEnabled, setAlertsEnabled] = useState(
+    () => getNotificationPermissionState() === 'granted'
+  );
+  const firstOrderLoadRef = useRef(true);
+  const prevStatusRef = useRef<Map<string, Order['status']>>(new Map());
+  const orderNumByIdRef = useRef<Map<string, string>>(new Map());
+  const firstChatLoadRef = useRef(true);
+  const prevChatCountRef = useRef<Map<string, number>>(new Map());
   const [selectedSection, setSelectedSection] = useState<ProductSection>('comida');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
@@ -168,10 +186,20 @@ export function CustomerView({
     }
   }, [settings.deliveryFees, selectedZoneId]);
 
+  const handleEnableAlerts = async () => {
+    const ok = await unlockAudioEngine();
+    setAlertsEnabled(ok || getNotificationPermissionState() === 'granted');
+  };
+
   useEffect(() => {
     if (!currentUser) {
       setOrders([]);
       setChatByOrder({});
+      firstOrderLoadRef.current = true;
+      prevStatusRef.current.clear();
+      orderNumByIdRef.current.clear();
+      firstChatLoadRef.current = true;
+      prevChatCountRef.current.clear();
       return;
     }
     const q = query(collection(db, 'orders'), where('customerId', '==', currentUser.uid));
@@ -181,27 +209,71 @@ export function CustomerView({
         ...(d.data() as Omit<Order, 'id'>),
       }));
       list.sort((a, b) => b.createdAt - a.createdAt);
+
+      const numMap = new Map<string, string>();
+      list.forEach((o) => numMap.set(o.id, o.orderNumber));
+      orderNumByIdRef.current = numMap;
+
+      if (firstOrderLoadRef.current) {
+        list.forEach((o) => prevStatusRef.current.set(o.id, o.status));
+        firstOrderLoadRef.current = false;
+      } else {
+        list.forEach((o) => {
+          const prevStatus = prevStatusRef.current.get(o.id);
+          if (
+            prevStatus &&
+            prevStatus !== o.status &&
+            ['a_preparar', 'pronto', 'a_caminho', 'entregue', 'cancelado'].includes(o.status)
+          ) {
+            playChatPing();
+            sendSystemStatusNotification(o.orderNumber, getStatusLabel(o.status, t));
+          }
+          prevStatusRef.current.set(o.id, o.status);
+        });
+      }
       setOrders(list);
     });
 
     const chatsQ = query(collection(db, 'chats'), where('customerId', '==', currentUser.uid));
     const unsubChats = onSnapshot(chatsQ, (snap) => {
       const map: Record<string, { count: number; lastText: string; lastFrom: string }> = {};
+      const incomingReplies: Array<{ sender: string; text: string; orderNumber?: string }> = [];
       snap.docs.forEach((d) => {
         const data = d.data() as {
           orderId?: string;
           messages?: Array<{ text: string; from: string }>;
         };
+        const oid = data.orderId || d.id;
         const msgs = data.messages || [];
+        const prevCount = prevChatCountRef.current.get(oid) || 0;
+
+        if (!firstChatLoadRef.current && msgs.length > prevCount) {
+          const last = msgs[msgs.length - 1];
+          if (last.from !== 'cliente') {
+            incomingReplies.push({
+              sender: last.from === 'dono' ? t('owner') : t('counter'),
+              text: last.text,
+              orderNumber: orderNumByIdRef.current.get(oid),
+            });
+          }
+        }
+        prevChatCountRef.current.set(oid, msgs.length);
+
         if (msgs.length > 0) {
           const last = msgs[msgs.length - 1];
-          map[data.orderId || d.id] = {
+          map[oid] = {
             count: msgs.length,
             lastText: last.text,
             lastFrom: last.from,
           };
         }
       });
+      firstChatLoadRef.current = false;
+      if (incomingReplies.length > 0) {
+        playChatPing();
+        const r = incomingReplies[0];
+        sendSystemMessageNotification(r.sender, r.text, r.orderNumber);
+      }
       setChatByOrder(map);
     });
 
@@ -209,7 +281,7 @@ export function CustomerView({
       unsubOrders();
       unsubChats();
     };
-  }, [currentUser]);
+  }, [currentUser, t]);
 
   useEffect(() => {
     orders.forEach((order) => {
@@ -483,7 +555,7 @@ export function CustomerView({
       setCartOpen(false);
       setTab('pedidos');
     } catch (err: unknown) {
-      setCheckoutError((err as Error).message || 'Erro');
+      setCheckoutError(getFriendlyErrorMessage(err, 'Erro ao enviar pedido.'));
     } finally {
       setSubmitting(false);
     }
@@ -588,6 +660,25 @@ export function CustomerView({
           </nav>
 
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+            {currentUser && (
+              <button
+                type="button"
+                onClick={handleEnableAlerts}
+                title={lang === 'en' ? 'Alerts' : 'Alertas'}
+                aria-label={lang === 'en' ? 'Alerts' : 'Alertas'}
+                className={`min-h-[34px] min-w-[34px] sm:min-h-[38px] px-2 rounded-lg sm:rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                  alertsEnabled
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                    : 'bg-[#FF5500] text-white animate-pulse'
+                }`}
+              >
+                {alertsEnabled ? (
+                  <BellRing className="w-4 h-4 shrink-0" />
+                ) : (
+                  <Bell className="w-4 h-4 shrink-0" />
+                )}
+              </button>
+            )}
             <LangSwitchButton />
             {currentUser ? (
               <button

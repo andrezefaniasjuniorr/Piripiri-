@@ -5,7 +5,9 @@ let isAudioUnlocked = false;
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
-  const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const Ctx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   if (!Ctx) return null;
   if (!audioCtx) {
     audioCtx = new Ctx();
@@ -13,9 +15,14 @@ function getAudioContext(): AudioContext | null {
   return audioCtx;
 }
 
-// Tiny silent WAV data URI for MediaSession keep-alive so locked devices keep audio channel warm
+// Tiny silent WAV data URI for MediaSession keep-alive so minimized devices keep audio channel warm
 const SILENT_WAV_URI =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+export function getNotificationPermissionState(): NotificationPermission | 'unsupported' {
+  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+  return Notification.permission;
+}
 
 export async function unlockAudioEngine(): Promise<boolean> {
   try {
@@ -32,7 +39,11 @@ export async function unlockAudioEngine(): Promise<boolean> {
     await keepAliveAudio.play().catch(() => {});
 
     if ('Notification' in window && Notification.permission === 'default') {
-      Notification.requestPermission().catch(() => {});
+      try {
+        await Notification.requestPermission();
+      } catch {
+        // Ignore if browser blocks
+      }
     }
 
     if ('wakeLock' in navigator && !wakeLockSentinel) {
@@ -49,6 +60,17 @@ export async function unlockAudioEngine(): Promise<boolean> {
 
     isAudioUnlocked = true;
     playTestChime();
+
+    // Send a quick confirmation notification if permission granted
+    if ('Notification' in window && Notification.permission === 'granted') {
+      sendSystemBackgroundNotification({
+        title: 'Peri Peri Chicken Tofo',
+        body: 'Alertas ativos em segundo plano!',
+        tag: 'periperi-alerts-active',
+        urgent: false,
+      });
+    }
+
     return true;
   } catch {
     return false;
@@ -137,7 +159,7 @@ export function playLoudOrderAlert(): void {
 export function playChatPing(): void {
   try {
     if ('vibrate' in navigator) {
-      navigator.vibrate([100, 60, 100]);
+      navigator.vibrate([120, 60, 160]);
     }
     const ctx = getAudioContext();
     if (!ctx) return;
@@ -150,35 +172,66 @@ export function playChatPing(): void {
     osc.type = 'sine';
     osc.frequency.setValueAtTime(880, now);
     osc.frequency.setValueAtTime(1174.66, now + 0.08);
-    gain.gain.setValueAtTime(0.25, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    gain.gain.setValueAtTime(0.28, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.24);
+    osc.stop(now + 0.26);
   } catch {
     // Ignore
   }
 }
 
-export function sendSystemOrderNotification(orderNumber: string, summary: string): void {
-  try {
-    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+export interface BgNotificationParams {
+  title: string;
+  body: string;
+  tag?: string;
+  url?: string;
+  urgent?: boolean;
+}
 
-    const title = `Novo Pedido ${orderNumber}`;
-    const options: NotificationOptions & { vibrate?: number[]; renotify?: boolean } = {
-      body: summary,
+export function sendSystemBackgroundNotification({
+  title,
+  body,
+  tag,
+  url = '/',
+  urgent = true,
+}: BgNotificationParams): void {
+  try {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    if (Notification.permission !== 'granted') return;
+
+    const notifTag = tag || `periperi-${Date.now()}`;
+    const options: NotificationOptions & {
+      vibrate?: number[];
+      renotify?: boolean;
+      timestamp?: number;
+    } = {
+      body,
       icon: '/pwa-192x192.png',
       badge: '/pwa-192x192.png',
-      tag: `order-${orderNumber}`,
+      tag: notifTag,
       renotify: true,
-      requireInteraction: true,
-      vibrate: [320, 100, 320, 100, 500],
+      silent: false,
+      requireInteraction: urgent,
+      timestamp: Date.now(),
+      vibrate: urgent ? [350, 100, 350, 100, 500] : [180, 80, 220],
+      data: { url },
     };
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.ready
-        .then((registration) => registration.showNotification(title, options))
+        .then((registration) => {
+          if (registration.active) {
+            registration.active.postMessage({
+              type: 'SHOW_BG_NOTIFICATION',
+              payload: { title, body, tag: notifTag, url, urgent },
+            });
+          } else {
+            return registration.showNotification(title, options);
+          }
+        })
         .catch(() => {
           new Notification(title, options);
         });
@@ -189,4 +242,40 @@ export function sendSystemOrderNotification(orderNumber: string, summary: string
   } catch {
     // Ignore
   }
+}
+
+export function sendSystemOrderNotification(orderNumber: string, summary: string): void {
+  sendSystemBackgroundNotification({
+    title: `Novo Pedido ${orderNumber}`,
+    body: summary,
+    tag: `order-${orderNumber}-${Date.now()}`,
+    urgent: true,
+  });
+}
+
+export function sendSystemMessageNotification(senderName: string, text: string, orderNumber?: string): void {
+  sendSystemBackgroundNotification({
+    title: orderNumber ? `Mensagem ${orderNumber} · ${senderName}` : `Nova Mensagem · ${senderName}`,
+    body: text,
+    tag: `msg-${orderNumber || 'chat'}-${Date.now()}`,
+    urgent: false,
+  });
+}
+
+export function sendSystemBroadcastNotification(text: string): void {
+  sendSystemBackgroundNotification({
+    title: 'Aviso · Peri Peri Chicken Tofo',
+    body: text,
+    tag: `notice-${Date.now()}`,
+    urgent: true,
+  });
+}
+
+export function sendSystemStatusNotification(orderNumber: string, statusLabel: string): void {
+  sendSystemBackgroundNotification({
+    title: `Pedido ${orderNumber}`,
+    body: statusLabel,
+    tag: `status-${orderNumber}-${Date.now()}`,
+    urgent: false,
+  });
 }

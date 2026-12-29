@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Phone, Lock, User, Mail, ArrowLeft, Flame, ShieldCheck } from 'lucide-react';
 import {
+  getFriendlyErrorMessage,
   registerCustomer,
   loginCustomer,
   loginStaffOrOwner,
@@ -23,7 +24,7 @@ export function AuthView({
   onBackToMenu,
   initialMode = 'cliente',
 }: AuthViewProps) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [mode, setMode] = useState<'cliente' | 'equipa'>(initialMode);
   const [subTab, setSubTab] = useState<'entrar' | 'registar'>('entrar');
   const [name, setName] = useState('');
@@ -37,6 +38,10 @@ export function AuthView({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setError(lang === 'en' ? 'No internet connection' : 'Sem conexão à internet');
+      return;
+    }
     setLoading(true);
     try {
       if (mode === 'cliente') {
@@ -62,27 +67,26 @@ export function AuthView({
       }
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
-      const msg = (err as { message?: string })?.message || '';
+      const rawMsg = (err as { message?: string })?.message || '';
 
-      if (msg === 'Email inválido') {
-        setError('Email inválido');
-      } else if (code === 'auth/email-already-in-use') {
+      if (code === 'auth/email-already-in-use') {
         setError(mode === 'equipa' ? 'Conta já existe, faz login' : 'Conta já existe. Faz Entrar.');
-      } else if (code === 'auth/weak-password') {
-        setError('Senha mínimo 6 caracteres');
-      } else if (code === 'auth/invalid-email') {
-        setError('Email inválido');
-      } else if (code === 'auth/user-not-found') {
-        setError('Conta não encontrada, cria conta primeiro');
-      } else if (code === 'auth/wrong-password') {
-        setError('Senha errada');
       } else if (
         mode === 'cliente' &&
         (code === 'auth/invalid-credential' || code === 'auth/wrong-password')
       ) {
         setError('Telefone ou senha incorretos');
+      } else if (rawMsg === 'Email inválido') {
+        setError('Email inválido');
       } else {
-        setError(msg || 'Erro ao entrar');
+        setError(
+          getFriendlyErrorMessage(
+            err,
+            lang === 'en'
+              ? 'Could not sign in. Check your connection and try again.'
+              : 'Não foi possível entrar. Verifica a internet e tenta novamente.'
+          )
+        );
       }
     } finally {
       setLoading(false);

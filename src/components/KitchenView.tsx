@@ -28,6 +28,7 @@ import {
   createNameChangeRequest,
   createOrderTransaction,
   db,
+  getFriendlyErrorMessage,
   logAudit,
   markKitchenOrderReady,
   markNameChangeApplied,
@@ -40,6 +41,7 @@ import {
   getAudioUnlockedState,
   playChatPing,
   playLoudOrderAlert,
+  sendSystemMessageNotification,
   sendSystemOrderNotification,
   unlockAudioEngine,
 } from '../lib/sound';
@@ -280,6 +282,7 @@ export function KitchenView({
           orderId: info.orderId,
           isChat: true,
         });
+        sendSystemMessageNotification(info.sender, info.text);
       }
 
       setTeamChatByOrder(map);
@@ -358,7 +361,7 @@ export function KitchenView({
     try {
       await acceptKitchenOrderTransaction(order.id, effectiveActor, effectiveActorKey);
     } catch (err: unknown) {
-      setActionError((err as Error).message || 'Erro');
+      setActionError(getFriendlyErrorMessage(err));
       setTimeout(() => setActionError(''), 3500);
     }
   };
@@ -368,7 +371,7 @@ export function KitchenView({
     try {
       await markKitchenOrderReady(order, effectiveActor);
     } catch (err: unknown) {
-      setActionError((err as Error).message || 'Erro');
+      setActionError(getFriendlyErrorMessage(err));
       setTimeout(() => setActionError(''), 3500);
     }
   };
@@ -466,7 +469,7 @@ export function KitchenView({
       setPhoneNote('');
       setPhoneModalOpen(false);
     } catch (err: unknown) {
-      setPhoneError((err as Error).message || 'Erro');
+      setPhoneError(getFriendlyErrorMessage(err));
     } finally {
       setPhoneSaving(false);
     }

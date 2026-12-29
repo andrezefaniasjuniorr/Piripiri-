@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2, RotateCcw, Trash2, X } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { ResetDataOptions, resetSalesAndCounters } from '../lib/backend';
+import { getFriendlyErrorMessage, ResetDataOptions, resetSalesAndCounters } from '../lib/backend';
 import { useLang } from '../lib/i18n';
 import { UserProfile } from '../types';
 
@@ -68,7 +68,7 @@ export function ResetDataModal({
       const res = await resetSalesAndCounters(options, currentUser);
       setDoneResult(res);
     } catch (err: unknown) {
-      setError((err as Error).message || 'Erro ao resetar');
+      setError(getFriendlyErrorMessage(err, 'Erro ao resetar dados. Verifica a conexão.'));
     } finally {
       setLoading(false);
     }

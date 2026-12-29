@@ -209,7 +209,67 @@ export async function registerTeamAccount(
   return profile;
 }
 
+export function getFriendlyErrorMessage(
+  err: unknown,
+  fallback = 'Não foi possível concluir. Verifica a internet e tenta novamente.'
+): string {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return 'Sem conexão à internet';
+  }
+
+  const code = String((err as { code?: string })?.code || '').toLowerCase();
+  const rawMsg = String((err as { message?: string })?.message || '');
+  const lower = rawMsg.toLowerCase();
+
+  // Offline / Network failures
+  if (
+    code.includes('network-request-failed') ||
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    lower.includes('network') ||
+    lower.includes('offline') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('load failed') ||
+    lower.includes('timeout') ||
+    lower.includes('sem internet') ||
+    lower.includes('sem conexão')
+  ) {
+    return 'Sem conexão à internet';
+  }
+
+  // Account / Credentials
+  if (code === 'auth/email-already-in-use') return 'Conta já existe, faz login';
+  if (code === 'auth/weak-password') return 'Senha mínimo 6 caracteres';
+  if (code === 'auth/invalid-email') return 'Email inválido';
+  if (code === 'auth/user-not-found') return 'Conta não encontrada, cria conta primeiro';
+  if (code === 'auth/wrong-password') return 'Senha errada';
+  if (code === 'auth/invalid-credential') return 'Email ou senha incorretos';
+  if (code === 'auth/too-many-requests') return 'Muitas tentativas. Aguarda um momento.';
+  if (code === 'auth/user-disabled') return 'Conta bloqueada pelo Dono';
+  if (code === 'permission-denied' || lower.includes('permission')) {
+    return 'Sem permissão para esta ação';
+  }
+  if (code === 'resource-exhausted' || lower.includes('quota')) {
+    return 'Serviço ocupado. Tenta novamente em breve.';
+  }
+
+  // Strip any technical/vendor leaks completely
+  if (
+    !rawMsg ||
+    /firebase|firestore|auth\/|storage\/|googleapis|grpc|sdk|quota|permission_denied|typeerror|referenceerror|syntaxerror|undefined|null|http\s*\d{3}/i.test(
+      rawMsg
+    )
+  ) {
+    return fallback;
+  }
+
+  return rawMsg;
+}
+
 export async function loginStaffOrOwner(emailRaw: string, password: string): Promise<UserProfile> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('Sem conexão à internet');
+  }
   const email = emailRaw.trim().toLowerCase();
   const mappedRole = getAuthorizedTeamRole(email);
 
@@ -218,6 +278,9 @@ export async function loginStaffOrOwner(emailRaw: string, password: string): Pro
     cred = await signInWithEmailAndPassword(auth, email, password);
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/network-request-failed') {
+      throw new Error('Sem conexão à internet');
+    }
     if (code === 'auth/user-not-found') {
       throw new Error('Conta não encontrada, cria conta primeiro');
     }
@@ -233,14 +296,17 @@ export async function loginStaffOrOwner(emailRaw: string, password: string): Pro
         }
         throw new Error('Senha errada');
       } catch (innerErr: unknown) {
-        if ((innerErr as Error).message === 'Conta não encontrada, cria conta primeiro' ||
-            (innerErr as Error).message === 'Senha errada') {
+        const m = (innerErr as Error).message;
+        if (
+          m === 'Conta não encontrada, cria conta primeiro' ||
+          m === 'Senha errada'
+        ) {
           throw innerErr;
         }
-        throw new Error('Conta não encontrada ou senha errada');
+        throw new Error(getFriendlyErrorMessage(innerErr, 'Conta não encontrada ou senha errada'));
       }
     }
-    throw err;
+    throw new Error(getFriendlyErrorMessage(err, 'Erro ao entrar. Verifica os teus dados.'));
   }
 
   const snap = await getDoc(doc(db, 'users', cred.user.uid));

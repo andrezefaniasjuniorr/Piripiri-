@@ -11,7 +11,7 @@ import {
   query,
 } from '../lib/backend';
 import { useLang } from '../lib/i18n';
-import { playChatPing } from '../lib/sound';
+import { playLoudOrderAlert, sendSystemBroadcastNotification } from '../lib/sound';
 import { BroadcastMessage, UserRole } from '../types';
 
 interface BroadcastBannerProps {
@@ -58,7 +58,8 @@ export function BroadcastBanner({ role, actorName, actorId }: BroadcastBannerPro
         const fresh = relevant.filter((b) => !knownRef.current.has(b.id));
         relevant.forEach((b) => knownRef.current.add(b.id));
         if (fresh.length > 0) {
-          playChatPing();
+          playLoudOrderAlert();
+          sendSystemBroadcastNotification(fresh[0].text);
         }
       }
 

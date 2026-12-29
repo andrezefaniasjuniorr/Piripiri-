@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Package,
@@ -29,6 +29,8 @@ import {
   PhoneCall,
   ChefHat,
   Send,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import {
   addDoc,
@@ -41,6 +43,7 @@ import {
   doc,
   formatMT,
   formatTime,
+  getFriendlyErrorMessage,
   limit,
   logAudit,
   onSnapshot,
@@ -56,6 +59,15 @@ import {
 import { getFoodSlotLabel, LangSwitchButton, useLang } from '../lib/i18n';
 import { getFoodSlotOrder, getProductSection } from '../lib/chickenRules';
 import { compressAndUploadImage } from '../lib/media';
+import {
+  getNotificationPermissionState,
+  playChatPing,
+  playLoudOrderAlert,
+  sendSystemBackgroundNotification,
+  sendSystemMessageNotification,
+  sendSystemOrderNotification,
+  unlockAudioEngine,
+} from '../lib/sound';
 import {
   AuditLog,
   BroadcastMessage,
@@ -107,8 +119,18 @@ export function OwnerView({
   currentUser,
   onLogout,
 }: OwnerViewProps) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [tab, setTab] = useState<OwnerTab>('produtos');
+  const tabRef = useRef<OwnerTab>('produtos');
+  const [soundReady, setSoundReady] = useState(() => getNotificationPermissionState() === 'granted');
+  const firstOrderRef = useRef(true);
+  const knownOrderIdsRef = useRef<Set<string>>(new Set());
+  const knownCancelIdsRef = useRef<Set<string>>(new Set());
+  const firstNameReqRef = useRef(true);
+  const knownNameReqIdsRef = useRef<Set<string>>(new Set());
+  const firstChatRef = useRef(true);
+  const knownChatCountsRef = useRef<Map<string, { c: number; t: number }>>(new Map());
+  const orderNumByIdRef = useRef<Map<string, string>>(new Map());
 
   const [orders, setOrders] = useState<Order[]>([]);
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -193,6 +215,15 @@ export function OwnerView({
   }, [chickenStock.peitosLeft, chickenStock.coxasLeft]);
 
   useEffect(() => {
+    tabRef.current = tab;
+  }, [tab]);
+
+  const handleEnableAlerts = async () => {
+    const ok = await unlockAudioEngine();
+    setSoundReady(ok || getNotificationPermissionState() === 'granted');
+  };
+
+  useEffect(() => {
     const bump = () => {
       if (document.visibilityState === 'visible') {
         setReconnectTick((x) => x + 1);
@@ -210,7 +241,44 @@ export function OwnerView({
     const unsubOrders = onSnapshot(
       query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(250)),
       (snap) => {
-        setOrders(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) })));
+        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) }));
+        const numMap = new Map<string, string>();
+        list.forEach((o) => numMap.set(o.id, o.orderNumber));
+        orderNumByIdRef.current = numMap;
+
+        if (firstOrderRef.current) {
+          list.forEach((o) => {
+            knownOrderIdsRef.current.add(o.id);
+            if (o.cancelRequested) {
+              knownCancelIdsRef.current.add(o.id);
+            }
+          });
+          firstOrderRef.current = false;
+        } else {
+          const freshOrders = list.filter((o) => !knownOrderIdsRef.current.has(o.id));
+          freshOrders.forEach((o) => knownOrderIdsRef.current.add(o.id));
+          if (freshOrders.length > 0 && tabRef.current !== 'balcao' && tabRef.current !== 'cozinha') {
+            playLoudOrderAlert();
+            const o = freshOrders[0];
+            sendSystemOrderNotification(o.orderNumber, `${o.customerName || o.createdBy || ''} · ${formatMT(o.total)}`);
+          }
+
+          const freshCancels = list.filter(
+            (o) => Boolean(o.cancelRequested) && !knownCancelIdsRef.current.has(o.id)
+          );
+          freshCancels.forEach((o) => knownCancelIdsRef.current.add(o.id));
+          if (freshCancels.length > 0) {
+            playLoudOrderAlert();
+            const o = freshCancels[0];
+            sendSystemBackgroundNotification({
+              title: `Pedido de Anulação · ${o.orderNumber}`,
+              body: o.cancelRequestReason || o.cancelRequestBy || '',
+              tag: `cancel-${o.id}-${Date.now()}`,
+              urgent: true,
+            });
+          }
+        }
+        setOrders(list);
       }
     );
 
@@ -239,9 +307,25 @@ export function OwnerView({
     const unsubNameReqs = onSnapshot(
       query(collection(db, 'nameChangeRequests'), orderBy('createdAt', 'desc'), limit(50)),
       (snap) => {
-        setNameRequests(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NameChangeRequest, 'id'>) }))
-        );
+        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NameChangeRequest, 'id'>) }));
+        if (firstNameReqRef.current) {
+          list.forEach((r) => knownNameReqIdsRef.current.add(r.id));
+          firstNameReqRef.current = false;
+        } else {
+          const freshReqs = list.filter((r) => r.status === 'pendente' && !knownNameReqIdsRef.current.has(r.id));
+          freshReqs.forEach((r) => knownNameReqIdsRef.current.add(r.id));
+          if (freshReqs.length > 0) {
+            playChatPing();
+            const r = freshReqs[0];
+            sendSystemBackgroundNotification({
+              title: 'Pedido de Troca de Nome',
+              body: `${r.currentName} → ${r.requestedName}`,
+              tag: `namereq-${r.id}`,
+              urgent: false,
+            });
+          }
+        }
+        setNameRequests(list);
       }
     );
 
@@ -265,16 +349,44 @@ export function OwnerView({
           teamLastSender: string;
         }
       > = {};
+      let freshChatAlert: { sender: string; text: string; orderNumber?: string } | null = null;
       snap.docs.forEach((d) => {
         const data = d.data() as {
           orderId?: string;
           messages?: Array<{ text: string; from: string }>;
-          teamMessages?: Array<{ text: string; from: string; senderName?: string }>;
+          teamMessages?: Array<{ text: string; from: string; senderName?: string; senderId?: string }>;
         };
+        const oid = data.orderId || d.id;
         const cMsgs = data.messages || [];
         const tMsgs = data.teamMessages || [];
+        const prev = knownChatCountsRef.current.get(oid) || { c: 0, t: 0 };
+
+        if (!firstChatRef.current && tabRef.current !== 'balcao' && tabRef.current !== 'cozinha') {
+          if (cMsgs.length > prev.c) {
+            const last = cMsgs[cMsgs.length - 1];
+            if (last.from === 'cliente') {
+              freshChatAlert = {
+                sender: 'Cliente',
+                text: last.text,
+                orderNumber: orderNumByIdRef.current.get(oid),
+              };
+            }
+          }
+          if (tMsgs.length > prev.t) {
+            const last = tMsgs[tMsgs.length - 1];
+            if (last.senderId !== currentUser.uid) {
+              freshChatAlert = {
+                sender: last.senderName || last.from,
+                text: last.text,
+                orderNumber: orderNumByIdRef.current.get(oid),
+              };
+            }
+          }
+        }
+        knownChatCountsRef.current.set(oid, { c: cMsgs.length, t: tMsgs.length });
+
         if (cMsgs.length > 0 || tMsgs.length > 0) {
-          map[data.orderId || d.id] = {
+          map[oid] = {
             clientCount: cMsgs.length,
             clientLastText: cMsgs.length > 0 ? cMsgs[cMsgs.length - 1].text : '',
             teamCount: tMsgs.length,
@@ -283,6 +395,12 @@ export function OwnerView({
           };
         }
       });
+      firstChatRef.current = false;
+      if (freshChatAlert) {
+        playChatPing();
+        const alertInfo: { sender: string; text: string; orderNumber?: string } = freshChatAlert;
+        sendSystemMessageNotification(alertInfo.sender, alertInfo.text, alertInfo.orderNumber);
+      }
       setChatByOrder(map);
     });
 
@@ -603,7 +721,7 @@ export function OwnerView({
       setStaffEmail('');
       setStaffPass('');
     } catch (err: unknown) {
-      setStaffError((err as Error).message || 'Erro');
+      setStaffError(getFriendlyErrorMessage(err, 'Erro ao criar conta.'));
     } finally {
       setStaffLoading(false);
     }
@@ -723,6 +841,19 @@ export function OwnerView({
           </div>
 
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleEnableAlerts}
+              title={lang === 'en' ? 'Alerts' : 'Alertas'}
+              aria-label={lang === 'en' ? 'Alerts' : 'Alertas'}
+              className={`min-h-[34px] min-w-[34px] sm:min-h-[38px] px-2 sm:px-2.5 rounded-lg sm:rounded-xl text-xs font-bold flex items-center justify-center gap-1 shrink-0 transition-colors ${
+                soundReady
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                  : 'bg-[#FF5500] text-white animate-pulse'
+              }`}
+            >
+              {soundReady ? <Volume2 className="w-4 h-4 shrink-0" /> : <VolumeX className="w-4 h-4 shrink-0" />}
+            </button>
             <button
               type="button"
               onClick={() => setBroadcastModalOpen(true)}
