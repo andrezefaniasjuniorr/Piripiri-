@@ -98,6 +98,17 @@ export interface Order {
   createdAt: number;
   createdBy: string;
   createdByRole: UserRole;
+  receivedBy?: string;
+  receivedById?: string;
+  receivedAt?: number;
+  kitchenAcceptedBy?: string;
+  kitchenAcceptedById?: string;
+  kitchenAcceptedAt?: number;
+  kitchenReadyBy?: string;
+  kitchenReadyAt?: number;
+  deliveredBy?: string;
+  isPhoneOrder?: boolean;
+  recordedByKitchenName?: string;
   cancelRequested?: boolean;
   cancelRequestBy?: string;
   cancelRequestReason?: string;
@@ -109,8 +120,9 @@ export interface Order {
 
 export interface ChatMessage {
   id: string;
-  from: 'cliente' | 'balcao' | 'dono';
+  from: 'cliente' | 'balcao' | 'cozinha' | 'dono';
   senderName: string;
+  senderRole?: UserRole;
   text: string;
   time: number;
   actionType?: 'time_offer' | 'time_accepted';
@@ -121,6 +133,7 @@ export interface ChatDoc {
   orderId: string;
   customerId: string;
   messages: ChatMessage[];
+  teamMessages?: ChatMessage[];
   updatedAt: number;
 }
 
@@ -184,6 +197,7 @@ export interface NameChangeRequest {
   deviceId: string;
   userId: string;
   email: string;
+  role?: 'balcao' | 'cozinha';
   currentName: string;
   requestedName: string;
   reason?: string;
@@ -192,4 +206,16 @@ export interface NameChangeRequest {
   createdAt: number;
   reviewedAt?: number;
   reviewedBy?: string;
+}
+
+export type BroadcastTarget = 'equipa' | 'balcao' | 'cozinha' | 'todos';
+
+export interface BroadcastMessage {
+  id: string;
+  target: BroadcastTarget;
+  text: string;
+  senderName: string;
+  senderRole: UserRole;
+  createdAt: number;
+  acknowledgedBy?: string[];
 }

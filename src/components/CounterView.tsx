@@ -23,8 +23,14 @@ import {
   Lock,
   MessageSquareText,
   X,
+  Bell,
+  PhoneCall,
+  ChefHat,
+  Users,
+  Hand,
 } from 'lucide-react';
 import {
+  claimOrderTransaction,
   collection,
   db,
   onSnapshot,
@@ -58,6 +64,7 @@ import {
 } from '../lib/chickenRules';
 import {
   getAudioUnlockedState,
+  playChatPing,
   playLoudOrderAlert,
   sendSystemOrderNotification,
   unlockAudioEngine,
@@ -77,6 +84,9 @@ import {
 } from '../types';
 import { BrandLogo, ProductImage } from './BrandVisuals';
 import { ChatDrawer } from './ChatDrawer';
+import { BroadcastBanner } from './BroadcastBanner';
+
+const SHARED_COUNTER_EMAIL = 'balcao12@gmail.com';
 
 interface CounterViewProps {
   settings: RestaurantSettings;
@@ -142,11 +152,13 @@ export function CounterView({
   const [sending, setSending] = useState(false);
   const [posError, setPosError] = useState('');
 
-  // Device-locked cashier profile state
+  const isSharedAccount = currentUser.email?.trim().toLowerCase() === SHARED_COUNTER_EMAIL;
+
+  // Device-locked cashier profile state (only required when using shared balcao12@gmail.com account)
   const [deviceId] = useState<string>(() => getOrCreateDeviceId());
   const [savedCashierName, setSavedCashierName] = useState<string>(() => readSavedCounterName());
   const [profileOpen, setProfileOpen] = useState<boolean>(
-    () => !embeddedInOwner && !readSavedCounterName()
+    () => !embeddedInOwner && isSharedAccount && !readSavedCounterName()
   );
   const [nameDraft, setNameDraft] = useState('');
   const [requestedNewName, setRequestedNewName] = useState('');
@@ -154,30 +166,65 @@ export function CounterView({
   const [requestSubmitting, setRequestSubmitting] = useState(false);
   const [deviceRequests, setDeviceRequests] = useState<NameChangeRequest[]>([]);
   const [profileBanner, setProfileBanner] = useState<string>('');
+  const [mobilePane, setMobilePane] = useState<'pos' | 'orders'>('pos');
+  const [reconnectTick, setReconnectTick] = useState(0);
+  const [liveToast, setLiveToast] = useState<{ text: string; orderId?: string; channel?: 'cliente' | 'equipa' } | null>(null);
+  const [actionError, setActionError] = useState('');
 
   const [orders, setOrders] = useState<Order[]>([]);
   const [chatByOrder, setChatByOrder] = useState<
-    Record<string, { count: number; lastText: string; lastFrom: string }>
+    Record<
+      string,
+      {
+        clientCount: number;
+        clientLastText: string;
+        clientLastSender: string;
+        teamCount: number;
+        teamLastText: string;
+        teamLastSender: string;
+      }
+    >
   >({});
   const [soundReady, setSoundReady] = useState(getAudioUnlockedState());
   const [alertFlash, setAlertFlash] = useState(false);
   const [selectedTimeByOrder, setSelectedTimeByOrder] = useState<Record<string, number>>({});
   const [chatOrder, setChatOrder] = useState<Order | null>(null);
+  const [chatInitialChannel, setChatInitialChannel] = useState<'cliente' | 'equipa'>('equipa');
   const [cancelModalOrder, setCancelModalOrder] = useState<Order | null>(null);
   const [cancelReason, setCancelReason] = useState('');
 
   const knownOrderIdsRef = useRef<Set<string>>(new Set());
   const firstSnapshotRef = useRef(true);
+  const knownChatCountsRef = useRef<Record<string, { c: number; t: number }>>({});
+  const firstChatRef = useRef(true);
+  const ordersSectionRef = useRef<HTMLDivElement>(null);
 
-  const effectiveCashierName = !embeddedInOwner && savedCashierName ? savedCashierName : currentUser.name;
+  const effectiveCashierName =
+    !embeddedInOwner && isSharedAccount && savedCashierName ? savedCashierName : currentUser.name;
+  const effectiveActorKey = isSharedAccount ? deviceId : currentUser.uid;
   const effectiveActor: UserProfile = useMemo(
     () => ({ ...currentUser, name: effectiveCashierName }),
     [currentUser, effectiveCashierName]
   );
 
-  // Listen to name change requests for this device
+  // Instant reconnect when phone wakes up or regains internet
   useEffect(() => {
-    if (embeddedInOwner) return;
+    const bump = () => {
+      if (document.visibilityState === 'visible') {
+        setReconnectTick((x) => x + 1);
+      }
+    };
+    window.addEventListener('online', bump);
+    document.addEventListener('visibilitychange', bump);
+    return () => {
+      window.removeEventListener('online', bump);
+      document.removeEventListener('visibilitychange', bump);
+    };
+  }, []);
+
+  // Listen to name change requests for this device (shared account only)
+  useEffect(() => {
+    if (embeddedInOwner || !isSharedAccount) return;
     const q = query(collection(db, 'nameChangeRequests'), where('deviceId', '==', deviceId));
     const unsub = onSnapshot(q, (snap) => {
       const list: NameChangeRequest[] = snap.docs
@@ -203,7 +250,7 @@ export function CounterView({
       }
     });
     return () => unsub();
-  }, [deviceId, embeddedInOwner, t]);
+  }, [deviceId, embeddedInOwner, isSharedAccount, t, reconnectTick]);
 
   const pendingNameRequest = useMemo(
     () => deviceRequests.find((r) => r.status === 'pendente') || null,
@@ -240,6 +287,7 @@ export function CounterView({
         deviceId,
         userId: currentUser.uid,
         email: currentUser.email,
+        role: 'balcao',
         currentName: savedCashierName,
         requestedName: nextName,
         reason: requestedReason,
@@ -281,10 +329,16 @@ export function CounterView({
           setAlertFlash(true);
           setTimeout(() => setAlertFlash(false), 950);
           if (newlyArrived[0]) {
+            setLiveToast({
+              text: `${t('newOrderAlert')} ${newlyArrived[0].orderNumber} · ${newlyArrived[0].customerName}`,
+              orderId: newlyArrived[0].id,
+            });
             sendSystemOrderNotification(
               newlyArrived[0].orderNumber,
               `${newlyArrived[0].customerName} · ${formatMT(newlyArrived[0].total)}`
             );
+          } else {
+            setLiveToast({ text: t('clientPaidAlert') });
           }
         }
       }
@@ -293,22 +347,81 @@ export function CounterView({
     });
 
     const unsubChats = onSnapshot(collection(db, 'chats'), (snap) => {
-      const map: Record<string, { count: number; lastText: string; lastFrom: string }> = {};
+      const map: Record<
+        string,
+        {
+          clientCount: number;
+          clientLastText: string;
+          clientLastSender: string;
+          teamCount: number;
+          teamLastText: string;
+          teamLastSender: string;
+        }
+      > = {};
+      let freshMsg: { orderId: string; sender: string; text: string; channel: 'cliente' | 'equipa' } | null =
+        null;
+
       snap.docs.forEach((d) => {
         const data = d.data() as {
           orderId?: string;
-          messages?: Array<{ text: string; from: string }>;
+          messages?: Array<{ text: string; from: string; senderName?: string }>;
+          teamMessages?: Array<{ text: string; from: string; senderName?: string }>;
         };
-        const msgs = data.messages || [];
-        if (msgs.length > 0) {
-          const last = msgs[msgs.length - 1];
-          map[data.orderId || d.id] = {
-            count: msgs.length,
-            lastText: last.text,
-            lastFrom: last.from,
+        const oId = data.orderId || d.id;
+        const cMsgs = data.messages || [];
+        const tMsgs = data.teamMessages || [];
+        const cLast = cMsgs.length > 0 ? cMsgs[cMsgs.length - 1] : null;
+        const tLast = tMsgs.length > 0 ? tMsgs[tMsgs.length - 1] : null;
+
+        if (cMsgs.length > 0 || tMsgs.length > 0) {
+          map[oId] = {
+            clientCount: cMsgs.length,
+            clientLastText: cLast?.text || '',
+            clientLastSender: cLast?.senderName || '',
+            teamCount: tMsgs.length,
+            teamLastText: tLast?.text || '',
+            teamLastSender: tLast?.senderName || '',
           };
         }
+
+        const prev = knownChatCountsRef.current[oId] || { c: 0, t: 0 };
+        if (!firstChatRef.current) {
+          if (cMsgs.length > prev.c && cLast && cLast.from === 'cliente') {
+            freshMsg = {
+              orderId: oId,
+              sender: cLast.senderName || t('client'),
+              text: cLast.text,
+              channel: 'cliente',
+            };
+          } else if (tMsgs.length > prev.t && tLast && tLast.senderName !== effectiveCashierName) {
+            freshMsg = {
+              orderId: oId,
+              sender: tLast.senderName || t('cookLabel'),
+              text: tLast.text,
+              channel: 'equipa',
+            };
+          }
+        }
+        knownChatCountsRef.current[oId] = { c: cMsgs.length, t: tMsgs.length };
       });
+
+      if (firstChatRef.current) {
+        firstChatRef.current = false;
+      } else if (freshMsg) {
+        playChatPing();
+        const info = freshMsg as {
+          orderId: string;
+          sender: string;
+          text: string;
+          channel: 'cliente' | 'equipa';
+        };
+        setLiveToast({
+          text: `${t('newMsgAlert')} ${info.sender}: ${info.text}`,
+          orderId: info.orderId,
+          channel: info.channel,
+        });
+      }
+
       setChatByOrder(map);
     });
 
@@ -316,7 +429,7 @@ export function CounterView({
       unsub();
       unsubChats();
     };
-  }, []);
+  }, [reconnectTick, effectiveCashierName, t]);
 
   const handleEnableSound = async () => {
     const ok = await unlockAudioEngine();
@@ -486,6 +599,8 @@ export function CounterView({
         kitchenNote: kitchenNote.trim(),
         createdBy: effectiveCashierName,
         createdByRole: currentUser.role,
+        receivedBy: effectiveCashierName,
+        receivedById: effectiveActorKey,
         deductStockImmediately: true,
       });
 
@@ -506,9 +621,25 @@ export function CounterView({
     }
   };
 
+  const handleClaimOrder = async (order: Order) => {
+    setActionError('');
+    try {
+      await claimOrderTransaction(order.id, effectiveActor, effectiveActorKey);
+    } catch (err: unknown) {
+      setActionError((err as Error).message || 'Erro');
+      setTimeout(() => setActionError(''), 3500);
+    }
+  };
+
   const handleConfirmPayment = async (order: Order) => {
-    const mins = selectedTimeByOrder[order.id] || 30;
-    await confirmClientPaymentTransaction(order.id, mins, effectiveActor);
+    setActionError('');
+    try {
+      const mins = selectedTimeByOrder[order.id] || 30;
+      await confirmClientPaymentTransaction(order.id, mins, effectiveActor, effectiveActorKey);
+    } catch (err: unknown) {
+      setActionError((err as Error).message || 'Erro');
+      setTimeout(() => setActionError(''), 3500);
+    }
   };
 
   const handleRequestCancel = async () => {
@@ -562,60 +693,78 @@ export function CounterView({
       )}
 
       {!embeddedInOwner && (
-        <header className="sticky top-0 z-30 h-14 bg-[#121318]/95 backdrop-blur-md border-b border-white/10 px-4">
-          <div className="max-w-[1600px] mx-auto h-full flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
+        <header className="sticky top-0 z-30 bg-[#121318]/95 backdrop-blur-md border-b border-white/10 px-2 sm:px-4 py-1.5 sm:py-0 sm:h-14">
+          <div className="max-w-[1600px] mx-auto h-full flex items-center justify-between gap-1.5 sm:gap-3">
+            <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 shrink">
               <BrandLogo logoUrl={settings.logoUrl} name={settings.restaurantName} size="sm" />
-              <span className="font-display font-bold text-white truncate">
+              <span className="font-display font-bold text-sm sm:text-base text-white truncate hidden md:inline">
                 {t('counter')} · {settings.restaurantName}
               </span>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <LangSwitchButton />
               {pendingBadgeCount > 0 && (
-                <span className="min-w-[32px] h-9 px-2 rounded-xl bg-red-600 text-white font-mono-num text-sm font-bold flex items-center justify-center">
+                <span className="min-w-[24px] h-6 sm:min-w-[30px] sm:h-8 px-1.5 rounded-lg sm:rounded-xl bg-red-600 text-white font-mono-num text-xs sm:text-sm font-bold flex items-center justify-center shrink-0 animate-pulse">
                   {pendingBadgeCount}
                 </span>
               )}
+            </div>
 
-              <button
-                type="button"
-                onClick={() => setProfileOpen(true)}
-                className={`min-h-[40px] px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition-colors ${
-                  !savedCashierName
-                    ? 'bg-[#F4C462] border-[#F4C462] text-[#08080A] animate-pulse'
-                    : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
-                }`}
-              >
-                <UserCircle2 className="w-4 h-4 shrink-0" />
-                <span className="hidden sm:inline max-w-[110px] truncate">
-                  {savedCashierName || t('profile')}
-                </span>
-              </button>
+            <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+              <LangSwitchButton />
+
+              {isSharedAccount && (
+                <button
+                  type="button"
+                  onClick={() => setProfileOpen(true)}
+                  title={savedCashierName || t('profile')}
+                  aria-label={t('profile')}
+                  className={`min-h-[34px] min-w-[34px] sm:min-h-[40px] px-2 sm:px-3 rounded-lg sm:rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 border transition-colors ${
+                    !savedCashierName
+                      ? 'bg-[#F4C462] border-[#F4C462] text-[#08080A] animate-pulse'
+                      : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
+                  }`}
+                >
+                  <UserCircle2 className="w-4 h-4 shrink-0" />
+                  <span className="hidden md:inline max-w-[110px] truncate">
+                    {savedCashierName || t('profile')}
+                  </span>
+                </button>
+              )}
 
               <button
                 onClick={handleEnableSound}
-                className={`min-h-[40px] px-3 rounded-xl font-bold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                title={soundReady ? t('soundOn') : t('enableSound')}
+                aria-label={soundReady ? t('soundOn') : t('enableSound')}
+                className={`min-h-[34px] min-w-[34px] sm:min-h-[40px] px-2 sm:px-3 rounded-lg sm:rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                   soundReady
                     ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-400'
                     : 'bg-[#FF5500] text-white animate-pulse'
                 }`}
               >
                 {soundReady ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-                <span className="hidden sm:inline">{soundReady ? t('soundOn') : t('enableSound')}</span>
+                <span className="hidden lg:inline">
+                  {soundReady ? t('soundOn') : t('enableSound')}
+                </span>
               </button>
 
               <button
                 onClick={onLogout}
-                className="min-h-[40px] px-3 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-white/80 flex items-center gap-1.5"
+                title={t('logout')}
+                aria-label={t('logout')}
+                className="min-h-[34px] min-w-[34px] sm:min-h-[40px] px-2 sm:px-3 rounded-lg sm:rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-white/80 flex items-center justify-center gap-1.5 shrink-0"
               >
                 <LogOut className="w-4 h-4" />
-                <span className="hidden sm:inline">{t('logout')}</span>
+                <span className="hidden lg:inline">{t('logout')}</span>
               </button>
             </div>
           </div>
         </header>
+      )}
+
+      {!embeddedInOwner && (
+        <BroadcastBanner
+          role="balcao"
+          actorName={effectiveCashierName}
+          actorId={effectiveActorKey}
+        />
       )}
 
       {embeddedInOwner && (
@@ -652,10 +801,53 @@ export function CounterView({
         </div>
       )}
 
-      {/* Live Chicken Piece Strip */}
-      <div className="max-w-[1600px] mx-auto px-4 pt-3">
-        <div className="rounded-xl bg-[#121318] border border-white/10 px-4 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-4 font-mono-num">
+      {/* Live Sticky Incoming Order / Chat Toast */}
+      {liveToast && (
+        <div className="sticky top-[48px] sm:top-14 z-20 max-w-[1600px] mx-auto px-3 pt-2">
+          <div className="rounded-2xl bg-[#FF5500] text-white px-3.5 py-2.5 shadow-2xl flex items-center justify-between gap-2 border border-white/25">
+            <button
+              type="button"
+              onClick={() => {
+                if (liveToast.orderId && liveToast.channel) {
+                  const target = orders.find((o) => o.id === liveToast.orderId);
+                  if (target) {
+                    setChatInitialChannel(liveToast.channel);
+                    setChatOrder(target);
+                  }
+                } else {
+                  setMobilePane('orders');
+                  setTimeout(() => ordersSectionRef.current?.scrollIntoView({ behavior: 'smooth' }), 50);
+                }
+                setLiveToast(null);
+              }}
+              className="flex items-center gap-2 min-w-0 text-left flex-1"
+            >
+              <Bell className="w-4 h-4 shrink-0 animate-bounce" />
+              <span className="text-xs sm:text-sm font-extrabold truncate">{liveToast.text}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLiveToast(null)}
+              className="p-1 rounded-lg bg-black/20 hover:bg-black/30 shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {actionError && (
+        <div className="max-w-[1600px] mx-auto px-3 pt-2.5">
+          <div className="rounded-xl bg-red-500/15 border border-red-500/40 px-3.5 py-2 text-xs font-bold text-red-300">
+            {actionError}
+          </div>
+        </div>
+      )}
+
+      {/* Live Chicken Piece Strip + Cashier Identity */}
+      <div className="max-w-[1600px] mx-auto px-3 sm:px-4 pt-3 space-y-2.5">
+        <div className="rounded-xl bg-[#121318] border border-white/10 px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-3 sm:gap-4 font-mono-num">
             <span className={chickenStock.peitosLeft <= 5 ? 'text-red-400 font-bold' : 'text-white'}>
               {t('breast')}: {Math.max(0, chickenStock.peitosLeft - reservedChicken.peitos)}
             </span>
@@ -663,15 +855,48 @@ export function CounterView({
               {t('thigh')}: {Math.max(0, chickenStock.coxasLeft - reservedChicken.coxas)}
             </span>
           </div>
-          <span className="text-white/45 font-mono-num">
-            {t('soldPieces')}: {chickenStock.soldPieces}
-          </span>
+          <div className="flex items-center gap-2.5 text-white/60">
+            <span className="font-semibold text-[#0EA5E9] truncate max-w-[140px]">
+              {effectiveCashierName}
+            </span>
+            <span className="font-mono-num">
+              {t('soldPieces')}: {chickenStock.soldPieces}
+            </span>
+          </div>
+        </div>
+
+        {/* Mobile Quick Switcher (prevents scrolling past POS to see live incoming orders!) */}
+        <div className="grid grid-cols-2 gap-2 lg:hidden">
+          <button
+            type="button"
+            onClick={() => setMobilePane('pos')}
+            className={`min-h-[42px] rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 border ${
+              mobilePane === 'pos'
+                ? 'bg-[#FF5500] border-[#FF5500] text-white'
+                : 'bg-[#121318] border-white/10 text-white/70'
+            }`}
+          >
+            <Plus className="w-4 h-4" />
+            {t('newOrder')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobilePane('orders')}
+            className={`min-h-[42px] rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 border ${
+              mobilePane === 'orders'
+                ? 'bg-[#0EA5E9] border-[#0EA5E9] text-white'
+                : 'bg-[#121318] border-white/10 text-white/70'
+            }`}
+          >
+            <ShoppingBag className="w-4 h-4" />
+            {t('activeOrders')} ({activeQueue.length})
+          </button>
         </div>
       </div>
 
       {/* Main Split */}
-      <div className="max-w-[1600px] mx-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        <div className="lg:col-span-7 space-y-4">
+      <div className="max-w-[1600px] mx-auto p-3 sm:p-4 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div className={`lg:col-span-7 space-y-4 ${mobilePane === 'orders' ? 'hidden lg:block' : ''}`}>
           {/* 3-Category Bar */}
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
             <button
@@ -1041,7 +1266,10 @@ export function CounterView({
         </div>
 
         {/* Live Orders */}
-        <div className="lg:col-span-5 space-y-3">
+        <div
+          ref={ordersSectionRef}
+          className={`lg:col-span-5 space-y-3 ${mobilePane === 'pos' ? 'hidden lg:block' : ''}`}
+        >
           <h2 className="font-display text-base font-bold text-white">
             {t('activeOrders')} ({activeQueue.length})
           </h2>
@@ -1081,7 +1309,7 @@ export function CounterView({
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-white/60">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-white/60">
                       <span className="font-mono-num">{formatTime(order.createdAt)}</span>
                       <span>·</span>
                       <span>
@@ -1093,13 +1321,37 @@ export function CounterView({
                       </span>
                       <span>·</span>
                       <span>{order.paymentMethod === 'Dinheiro' ? t('cash') : order.paymentMethod}</span>
-                      {order.createdByRole !== 'cliente' && order.createdBy && (
-                        <>
-                          <span>·</span>
-                          <span className="text-[#0EA5E9] font-semibold">
-                            {t('cashierLabel')}: {order.createdBy}
-                          </span>
-                        </>
+                    </div>
+
+                    {/* Staff Ownership & Phone Badges */}
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                      {order.isPhoneOrder && (
+                        <span className="px-2 py-0.5 rounded-lg bg-[#0EA5E9]/20 border border-[#0EA5E9]/40 text-[#0EA5E9] flex items-center gap-1">
+                          <PhoneCall className="w-3 h-3" />
+                          {t('calledBy')}: {order.createdBy}
+                          {order.recordedByKitchenName ? ` · ${t('recordedBy')}: ${order.recordedByKitchenName}` : ''}
+                        </span>
+                      )}
+                      {!order.isPhoneOrder && order.createdByRole !== 'cliente' && order.createdBy && (
+                        <span className="px-2 py-0.5 rounded-lg bg-[#0EA5E9]/15 text-[#0EA5E9]">
+                          {t('cashierLabel')}: {order.createdBy}
+                        </span>
+                      )}
+                      {order.createdByRole === 'cliente' && order.receivedBy && (
+                        <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-300">
+                          {t('receivedBy')}: {order.receivedBy}
+                        </span>
+                      )}
+                      {order.kitchenAcceptedBy && (
+                        <span className="px-2 py-0.5 rounded-lg bg-[#F4C462]/15 text-[#F4C462] flex items-center gap-1">
+                          <ChefHat className="w-3 h-3" />
+                          {t('cookAcceptedBy')}: {order.kitchenAcceptedBy}
+                        </span>
+                      )}
+                      {order.kitchenReadyBy && (
+                        <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-300">
+                          {t('readyBy')}: {order.kitchenReadyBy}
+                        </span>
                       )}
                     </div>
 
@@ -1168,27 +1420,86 @@ export function CounterView({
                       </div>
                     )}
 
-                    {chatByOrder[order.id]?.lastText && (
-                      <div className="rounded-xl bg-[#0EA5E9]/10 border border-[#0EA5E9]/25 px-3 py-1.5 flex items-center gap-2 text-xs text-white/80">
+                    {/* Latest Team (Kitchen) & Client Message Previews */}
+                    {chatByOrder[order.id]?.teamLastText && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setChatInitialChannel('equipa');
+                          setChatOrder(order);
+                        }}
+                        className="w-full text-left rounded-xl bg-[#FF5500]/12 border border-[#FF5500]/35 px-3 py-1.5 flex items-center gap-2 text-xs text-white/90"
+                      >
+                        <Users className="w-3.5 h-3.5 text-[#FF5500] shrink-0" />
+                        <span className="font-bold text-[#F4C462] shrink-0">
+                          {chatByOrder[order.id].teamLastSender}:
+                        </span>
+                        <span className="truncate">{chatByOrder[order.id].teamLastText}</span>
+                      </button>
+                    )}
+
+                    {chatByOrder[order.id]?.clientLastText && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setChatInitialChannel('cliente');
+                          setChatOrder(order);
+                        }}
+                        className="w-full text-left rounded-xl bg-[#0EA5E9]/10 border border-[#0EA5E9]/25 px-3 py-1.5 flex items-center gap-2 text-xs text-white/80"
+                      >
                         <MessageCircle className="w-3.5 h-3.5 text-[#0EA5E9] shrink-0" />
-                        <span className="truncate">{chatByOrder[order.id].lastText}</span>
-                      </div>
+                        <span className="truncate">{chatByOrder[order.id].clientLastText}</span>
+                      </button>
                     )}
 
                     <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {/* Claim Button for unclaimed online client orders */}
+                      {order.createdByRole === 'cliente' && !order.receivedBy && (
+                        <button
+                          type="button"
+                          onClick={() => handleClaimOrder(order)}
+                          className="min-h-[40px] px-3 rounded-xl bg-[#F4C462] hover:bg-[#E5B552] text-[#08080A] text-xs font-extrabold flex items-center gap-1.5"
+                        >
+                          <Hand className="w-3.5 h-3.5" />
+                          {t('claimOrder')}
+                        </button>
+                      )}
+
                       <button
                         type="button"
-                        onClick={() => setChatOrder(order)}
-                        className="min-h-[42px] px-3.5 rounded-xl bg-[#0EA5E9]/15 hover:bg-[#0EA5E9]/25 text-[#0EA5E9] text-xs font-bold flex items-center gap-1.5"
+                        onClick={() => {
+                          setChatInitialChannel('equipa');
+                          setChatOrder(order);
+                        }}
+                        className="min-h-[40px] px-3 rounded-xl bg-[#FF5500]/15 hover:bg-[#FF5500]/25 text-[#FF5500] text-xs font-bold flex items-center gap-1.5"
                       >
-                        <MessageCircle className="w-4 h-4" />
+                        <Users className="w-3.5 h-3.5" />
                         <span>
-                          {t('chat')}
-                          {chatByOrder[order.id]?.count
-                            ? ` (${chatByOrder[order.id].count})`
+                          {t('kitchen')}
+                          {chatByOrder[order.id]?.teamCount
+                            ? ` (${chatByOrder[order.id].teamCount})`
                             : ''}
                         </span>
                       </button>
+
+                      {order.createdByRole === 'cliente' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setChatInitialChannel('cliente');
+                            setChatOrder(order);
+                          }}
+                          className="min-h-[40px] px-3 rounded-xl bg-[#0EA5E9]/15 hover:bg-[#0EA5E9]/25 text-[#0EA5E9] text-xs font-bold flex items-center gap-1.5"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>
+                            {t('client')}
+                            {chatByOrder[order.id]?.clientCount
+                              ? ` (${chatByOrder[order.id].clientCount})`
+                              : ''}
+                          </span>
+                        </button>
+                      )}
 
                       {order.status === 'pronto' && order.type === 'entrega' && (
                         <button
@@ -1196,7 +1507,7 @@ export function CounterView({
                           onClick={() =>
                             updateDoc(doc(db, 'orders', order.id), { status: 'a_caminho' })
                           }
-                          className="min-h-[42px] px-3.5 rounded-xl bg-[#0EA5E9] text-white text-xs font-bold"
+                          className="min-h-[40px] px-3 rounded-xl bg-[#0EA5E9] text-white text-xs font-bold"
                         >
                           {t('onTheWay')}
                         </button>
@@ -1206,9 +1517,12 @@ export function CounterView({
                         <button
                           type="button"
                           onClick={() =>
-                            updateDoc(doc(db, 'orders', order.id), { status: 'entregue' })
+                            updateDoc(doc(db, 'orders', order.id), {
+                              status: 'entregue',
+                              deliveredBy: effectiveCashierName,
+                            })
                           }
-                          className="min-h-[42px] px-3.5 rounded-xl bg-emerald-600 text-white text-xs font-bold"
+                          className="min-h-[40px] px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold"
                         >
                           {t('delivered')}
                         </button>
@@ -1218,7 +1532,7 @@ export function CounterView({
                         <button
                           type="button"
                           onClick={() => setCancelModalOrder(order)}
-                          className="min-h-[42px] px-3 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-400 text-xs font-bold flex items-center gap-1 ml-auto"
+                          className="min-h-[40px] px-3 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-400 text-xs font-bold flex items-center gap-1 ml-auto"
                         >
                           <Ban className="w-3.5 h-3.5" />
                           {t('cancel')}
@@ -1235,16 +1549,17 @@ export function CounterView({
 
       {chatOrder && (
         <ChatDrawer
-          key={chatOrder.id}
+          key={`${chatOrder.id}_${chatInitialChannel}`}
           order={chatOrder}
           currentUser={effectiveActor}
           roleView="balcao"
+          initialChannel={chatInitialChannel}
           onClose={() => setChatOrder(null)}
         />
       )}
 
-      {/* Cashier Profile Modal (device-locked name + owner approval flow) */}
-      {profileOpen && !embeddedInOwner && (
+      {/* Cashier Profile Modal (device-locked name + owner approval flow for shared email) */}
+      {profileOpen && !embeddedInOwner && isSharedAccount && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="w-full sm:max-w-md bg-[#121318] border border-white/15 rounded-t-3xl sm:rounded-3xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between gap-3">

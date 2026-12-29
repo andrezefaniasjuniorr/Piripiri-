@@ -297,6 +297,7 @@ function AppContent() {
         <Suspense fallback={loadingFallback}>
           <KitchenView
             settings={settings}
+            products={products}
             currentUser={currentUser}
             onLogout={handleLogout}
           />

@@ -65,6 +65,7 @@ import {
 } from '../types';
 import { BeachCoverFallback, BrandLogo, ProductImage } from './BrandVisuals';
 import { ChatDrawer } from './ChatDrawer';
+import { BroadcastBanner } from './BroadcastBanner';
 
 interface CustomerViewProps {
   settings: RestaurantSettings;
@@ -538,23 +539,24 @@ export function CustomerView({
 
   return (
     <div className="min-h-screen bg-[#08080A] text-[#F5F5F0] pb-24">
-      {/* Compact 3-Zone Top Bar */}
-      <header className="sticky top-0 z-30 h-14 bg-[#08080A]/90 backdrop-blur-md border-b border-white/10 px-3 sm:px-4">
-        <div className="max-w-7xl mx-auto h-full flex items-center justify-between gap-3 sm:gap-6">
+      {/* Compact 3-Zone Top Bar — fits cleanly on 320px+ screens */}
+      <header className="sticky top-0 z-30 bg-[#08080A]/90 backdrop-blur-md border-b border-white/10 px-2 sm:px-4 py-1.5 sm:py-0 sm:h-14">
+        <div className="max-w-7xl mx-auto h-full flex items-center justify-between gap-1.5 sm:gap-4">
           <button
             onClick={() => setTab('menu')}
+            aria-label={settings.restaurantName || 'Peri Peri Chicken Tofo'}
             className="text-sm sm:text-base font-display font-bold text-white whitespace-nowrap shrink-0 flex items-center gap-2"
           >
             <BrandLogo logoUrl={settings.logoUrl} name={settings.restaurantName} size="sm" />
-            <span className="truncate max-w-[110px] sm:max-w-none">
+            <span className="hidden sm:inline truncate max-w-[200px] md:max-w-none">
               {settings.restaurantName || 'Peri Peri Chicken Tofo'}
             </span>
           </button>
 
-          <nav className="flex items-center gap-4 text-xs sm:text-sm font-medium">
+          <nav className="flex items-center gap-2 sm:gap-4 text-[11px] sm:text-sm font-bold shrink-0">
             <button
               onClick={() => setTab('menu')}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+              className={`whitespace-nowrap shrink-0 py-1 px-1 border-b-2 transition-colors ${
                 tab === 'menu'
                   ? 'border-[#FF5500] text-white'
                   : 'border-transparent text-white/60 hover:text-white'
@@ -570,7 +572,7 @@ export function CustomerView({
                   setTab('pedidos');
                 }
               }}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors flex items-center gap-1 ${
+              className={`whitespace-nowrap shrink-0 py-1 px-1 border-b-2 transition-colors flex items-center gap-0.5 sm:gap-1 ${
                 tab === 'pedidos'
                   ? 'border-[#FF5500] text-white'
                   : 'border-transparent text-white/60 hover:text-white'
@@ -578,20 +580,21 @@ export function CustomerView({
             >
               <span>{t('orders')}</span>
               {activeOrdersCount > 0 && (
-                <span className="font-mono-num text-xs font-bold text-[#F4C462]">
+                <span className="font-mono-num text-[11px] sm:text-xs font-bold text-[#F4C462]">
                   ({activeOrdersCount})
                 </span>
               )}
             </button>
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <LangSwitchButton />
             {currentUser ? (
               <button
                 onClick={onLogout}
                 title={t('logout')}
-                className="min-h-[38px] px-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-white/80 flex items-center gap-1 whitespace-nowrap shrink-0"
+                aria-label={t('logout')}
+                className="min-h-[34px] min-w-[34px] sm:min-h-[38px] px-2 sm:px-2.5 rounded-lg sm:rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-white/80 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
               >
                 <LogOut className="w-4 h-4 text-[#F4C462]" />
                 <span className="hidden sm:inline">{t('logout')}</span>
@@ -599,15 +602,23 @@ export function CustomerView({
             ) : (
               <button
                 onClick={() => onRequireAuth('cliente')}
-                className="min-h-[38px] px-3 rounded-xl bg-[#FF5500] hover:bg-[#E04B00] text-xs font-bold text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                title={t('login')}
+                aria-label={t('login')}
+                className="min-h-[34px] min-w-[34px] sm:min-h-[38px] px-2 sm:px-3 rounded-lg sm:rounded-xl bg-[#FF5500] hover:bg-[#E04B00] text-xs font-bold text-white flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
               >
-                <User className="w-3.5 h-3.5" />
-                {t('login')}
+                <User className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                <span className="hidden sm:inline">{t('login')}</span>
               </button>
             )}
           </div>
         </div>
       </header>
+
+      <BroadcastBanner
+        role="cliente"
+        actorName={currentUser?.name || ''}
+        actorId={currentUser?.uid || 'guest'}
+      />
 
       {tab === 'menu' ? (
         <main className="max-w-7xl mx-auto">
@@ -700,42 +711,42 @@ export function CustomerView({
           )}
 
           {/* ONLY 3 Categories: COMIDA | BEBIDA | COMBOS (only if active combo exists) */}
-          <section className="px-4 sm:px-8 pt-5 pb-2">
-            <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar pb-1">
+          <section className="px-3 sm:px-8 pt-4 sm:pt-5 pb-2">
+            <div className="flex items-center gap-1.5 sm:gap-2.5 overflow-x-auto no-scrollbar pb-1">
               <button
                 onClick={() => setSelectedSection('comida')}
-                className={`min-h-[46px] px-5 rounded-2xl text-sm font-bold flex items-center gap-2 whitespace-nowrap shrink-0 border transition-colors ${
+                className={`min-h-[42px] sm:min-h-[46px] px-3.5 sm:px-5 rounded-xl sm:rounded-2xl text-xs sm:text-sm font-bold flex items-center gap-1.5 sm:gap-2 whitespace-nowrap shrink-0 border transition-colors ${
                   selectedSection === 'comida'
                     ? 'bg-[#FF5500] border-[#FF5500] text-white'
                     : 'bg-[#121318] border-white/10 text-white/75 hover:text-white'
                 }`}
               >
-                <Flame className="w-4 h-4" />
+                <Flame className="w-4 h-4 shrink-0" />
                 {t('food')}
               </button>
 
               <button
                 onClick={() => setSelectedSection('bebida')}
-                className={`min-h-[46px] px-5 rounded-2xl text-sm font-bold flex items-center gap-2 whitespace-nowrap shrink-0 border transition-colors ${
+                className={`min-h-[42px] sm:min-h-[46px] px-3.5 sm:px-5 rounded-xl sm:rounded-2xl text-xs sm:text-sm font-bold flex items-center gap-1.5 sm:gap-2 whitespace-nowrap shrink-0 border transition-colors ${
                   selectedSection === 'bebida'
                     ? 'bg-[#0EA5E9] border-[#0EA5E9] text-white'
                     : 'bg-[#121318] border-white/10 text-white/75 hover:text-white'
                 }`}
               >
-                <Coffee className="w-4 h-4" />
+                <Coffee className="w-4 h-4 shrink-0" />
                 {t('drinks')}
               </button>
 
               {activeCombos.length > 0 && (
                 <button
                   onClick={() => setSelectedSection('combo')}
-                  className={`min-h-[46px] px-5 rounded-2xl text-sm font-bold flex items-center gap-2 whitespace-nowrap shrink-0 border transition-colors ${
+                  className={`min-h-[42px] sm:min-h-[46px] px-3.5 sm:px-5 rounded-xl sm:rounded-2xl text-xs sm:text-sm font-bold flex items-center gap-1.5 sm:gap-2 whitespace-nowrap shrink-0 border transition-colors ${
                     selectedSection === 'combo'
                       ? 'bg-[#F4C462] border-[#F4C462] text-[#08080A]'
                       : 'bg-[#121318] border-white/10 text-white/75 hover:text-white'
                   }`}
                 >
-                  <Layers className="w-4 h-4" />
+                  <Layers className="w-4 h-4 shrink-0" />
                   {t('combos')}
                 </button>
               )}
@@ -1314,6 +1325,7 @@ export function CustomerView({
           order={chatOrder}
           currentUser={currentUser}
           roleView="cliente"
+          initialChannel="cliente"
           onClose={() => setChatOrder(null)}
         />
       )}

@@ -28,6 +28,7 @@ import {
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import {
+  BroadcastTarget,
   ChickenCut,
   ChickenStock,
   Order,
@@ -433,6 +434,10 @@ export async function createOrderTransaction(params: {
   kitchenNote?: string;
   createdBy: string;
   createdByRole: UserRole;
+  isPhoneOrder?: boolean;
+  recordedByKitchenName?: string;
+  receivedBy?: string;
+  receivedById?: string;
   deductStockImmediately: boolean;
 }): Promise<Order> {
   const counterRef = doc(db, 'settings', 'orderCounter');
@@ -516,6 +521,17 @@ export async function createOrderTransaction(params: {
       createdAt: now,
       createdBy: params.createdBy,
       createdByRole: params.createdByRole,
+      ...(params.isPhoneOrder ? { isPhoneOrder: true } : {}),
+      ...(params.recordedByKitchenName
+        ? { recordedByKitchenName: params.recordedByKitchenName }
+        : {}),
+      ...(params.receivedBy
+        ? {
+            receivedBy: params.receivedBy,
+            receivedById: params.receivedById || '',
+            receivedAt: now,
+          }
+        : {}),
     };
 
     tx.set(newOrderRef, orderData);
@@ -523,6 +539,7 @@ export async function createOrderTransaction(params: {
       orderId: newOrderRef.id,
       customerId: params.customerId,
       messages: [],
+      teamMessages: [],
       updatedAt: now,
     });
 
@@ -532,19 +549,51 @@ export async function createOrderTransaction(params: {
   return createdOrder;
 }
 
+export async function claimOrderTransaction(
+  orderId: string,
+  actor: UserProfile,
+  actorKey?: string
+): Promise<void> {
+  const orderRef = doc(db, 'orders', orderId);
+  const claimerId = actorKey || actor.uid;
+
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(orderRef);
+    if (!snap.exists()) throw new Error('Pedido não encontrado');
+    const order = snap.data() as Omit<Order, 'id'>;
+    if (order.receivedBy && order.receivedById !== claimerId && actor.role !== 'dono') {
+      throw new Error(`Já recebido por ${order.receivedBy}`);
+    }
+    tx.update(orderRef, {
+      receivedBy: actor.name,
+      receivedById: claimerId,
+      receivedAt: Date.now(),
+    });
+  });
+
+  await logAudit('Receber Pedido', actor, `${actor.name} pegou o pedido`, orderId);
+}
+
 export async function confirmClientPaymentTransaction(
   orderId: string,
   estimatedTime: number,
-  actor: UserProfile
+  actor: UserProfile,
+  actorKey?: string
 ): Promise<void> {
   const orderRef = doc(db, 'orders', orderId);
   const chickenRef = doc(db, 'settings', 'chickenStock');
+  const claimerId = actorKey || actor.uid;
 
   await runTransaction(db, async (tx) => {
     const orderSnap = await tx.get(orderRef);
     if (!orderSnap.exists()) throw new Error('Pedido não encontrado');
     const order = orderSnap.data() as Omit<Order, 'id'>;
-    if (order.paymentStatus === 'pago') return;
+    if (order.paymentStatus === 'pago') {
+      if (order.receivedBy && order.receivedById !== claimerId) {
+        throw new Error(`Já recebido por ${order.receivedBy}`);
+      }
+      return;
+    }
     if (order.status === 'cancelado') throw new Error('Pedido já cancelado');
 
     const chickenSnap = await tx.get(chickenRef);
@@ -582,15 +631,60 @@ export async function confirmClientPaymentTransaction(
       paymentStatus: 'pago',
       status: 'recebido',
       estimatedTime,
+      receivedBy: actor.name,
+      receivedById: claimerId,
+      receivedAt: order.receivedAt || Date.now(),
     });
   });
 
   await logAudit(
     'Confirmar Pagamento',
     actor,
-    `Pedido confirmado · ${estimatedTime} min`,
+    `Pedido confirmado por ${actor.name} · ${estimatedTime} min`,
     orderId
   );
+}
+
+export async function acceptKitchenOrderTransaction(
+  orderId: string,
+  actor: UserProfile,
+  actorKey?: string
+): Promise<void> {
+  const orderRef = doc(db, 'orders', orderId);
+  const cookId = actorKey || actor.uid;
+
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(orderRef);
+    if (!snap.exists()) throw new Error('Pedido não encontrado');
+    const order = snap.data() as Omit<Order, 'id'>;
+    if (order.status !== 'recebido') {
+      if (order.kitchenAcceptedBy && order.kitchenAcceptedById !== cookId) {
+        throw new Error(`Já aceite por ${order.kitchenAcceptedBy}`);
+      }
+      return;
+    }
+    tx.update(orderRef, {
+      status: 'a_preparar',
+      kitchenAcceptedBy: actor.name,
+      kitchenAcceptedById: cookId,
+      kitchenAcceptedAt: Date.now(),
+    });
+  });
+
+  await logAudit('Cozinha Aceitou', actor, `Cozinheiro: ${actor.name}`, orderId);
+}
+
+export async function markKitchenOrderReady(
+  order: Order,
+  actor: UserProfile
+): Promise<void> {
+  await updateDoc(doc(db, 'orders', order.id), {
+    status: 'pronto',
+    kitchenReadyBy: actor.name,
+    kitchenReadyAt: Date.now(),
+    ...(!order.kitchenAcceptedBy ? { kitchenAcceptedBy: actor.name, kitchenAcceptedAt: Date.now() } : {}),
+  });
+  await logAudit('Cozinha Pronto', actor, `${order.orderNumber} · ${actor.name}`, order.id);
 }
 
 export async function approveOrderCancellation(
@@ -660,7 +754,8 @@ export async function approveOrderCancellation(
 export async function sendChatMessage(
   orderId: string,
   customerId: string,
-  message: Omit<ChatMessage, 'id' | 'time'>
+  message: Omit<ChatMessage, 'id' | 'time'>,
+  channel: 'cliente' | 'equipa' = 'cliente'
 ): Promise<void> {
   const chatRef = doc(db, 'chats', orderId);
   const fullMsg: ChatMessage = {
@@ -674,16 +769,46 @@ export async function sendChatMessage(
       orderId,
       customerId,
       updatedAt: Date.now(),
-      messages: arrayUnion(fullMsg),
+      ...(channel === 'equipa'
+        ? { teamMessages: arrayUnion(fullMsg) }
+        : { messages: arrayUnion(fullMsg) }),
     },
     { merge: true }
   );
+}
+
+export async function sendBroadcastMessage(
+  target: BroadcastTarget,
+  text: string,
+  actor: UserProfile
+): Promise<void> {
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  const ref = await addDoc(collection(db, 'broadcasts'), {
+    target,
+    text: trimmed,
+    senderName: actor.name,
+    senderRole: actor.role,
+    createdAt: Date.now(),
+    acknowledgedBy: [],
+  });
+  await logAudit('Mensagem Geral', actor, `[${target}] ${trimmed}`, ref.id);
+}
+
+export async function acknowledgeBroadcast(
+  broadcastId: string,
+  actorName: string
+): Promise<void> {
+  await updateDoc(doc(db, 'broadcasts', broadcastId), {
+    acknowledgedBy: arrayUnion(actorName),
+  });
 }
 
 export async function createNameChangeRequest(params: {
   deviceId: string;
   userId: string;
   email: string;
+  role?: 'balcao' | 'cozinha';
   currentName: string;
   requestedName: string;
   reason?: string;
@@ -692,6 +817,7 @@ export async function createNameChangeRequest(params: {
     deviceId: params.deviceId,
     userId: params.userId,
     email: params.email,
+    role: params.role || 'balcao',
     currentName: params.currentName.trim(),
     requestedName: params.requestedName.trim(),
     reason: params.reason?.trim() || '',

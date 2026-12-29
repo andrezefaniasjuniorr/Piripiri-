@@ -173,6 +173,41 @@ const TRANSLATIONS = {
     chatSendError: 'Erro ao enviar mensagem',
     unreadLabel: 'msg',
     chickenItems: 'Frango',
+    phoneOrder: 'Pedido Telefone',
+    newPhoneOrder: 'Anotar Pedido (Telefone)',
+    callerCashier: 'Balconista que ligou',
+    callerPlaceholder: 'Ex: João, Ana...',
+    customItemPlaceholder: 'Ou escreve o item (ex: 2x Meio Frango)',
+    addItem: 'Adicionar Item',
+    recordOrder: 'Registar na Cozinha',
+    recordedBy: 'Anotado por',
+    calledBy: 'Ligou',
+    viaPhone: 'Telefone',
+    receivedBy: 'Recebido por',
+    claimOrder: 'Pegar Pedido',
+    cookAcceptedBy: 'Cozinheiro',
+    readyBy: 'Pronto por',
+    deliveredBy: 'Entregue por',
+    teamChat: 'Chat Equipa',
+    clientChat: 'Chat Cliente',
+    broadcastTitle: 'Mensagem Geral',
+    broadcastPlaceholder: 'Escreve aviso para a equipa...',
+    sendToAll: 'Enviar Aviso',
+    targetTeam: 'Toda Equipa',
+    targetCounter: 'Só Balcão',
+    targetKitchen: 'Só Cozinha',
+    targetEveryone: 'Todos + Clientes',
+    announcement: 'Aviso do Dono',
+    dismiss: 'OK, Li',
+    kitchenProfile: 'Perfil do Cozinheiro',
+    newOrderAlert: 'Novo pedido!',
+    newMsgAlert: 'Nova mensagem!',
+    viewOrders: 'Ver Pedidos',
+    recentBroadcasts: 'Avisos Recentes',
+    noBroadcasts: 'Sem avisos ainda',
+    cookLabel: 'Cozinheiro',
+    selectOrTypeName: 'Escolhe ou escreve o nome',
+    messagesNav: 'Avisos',
   },
   en: {
     menu: 'Menu',
@@ -345,6 +380,41 @@ const TRANSLATIONS = {
     chatSendError: 'Failed to send message',
     unreadLabel: 'msg',
     chickenItems: 'Chicken',
+    phoneOrder: 'Phone Order',
+    newPhoneOrder: 'Log Phone Order',
+    callerCashier: 'Cashier who called',
+    callerPlaceholder: 'E.g. Joao, Ana...',
+    customItemPlaceholder: 'Or type item (e.g. 2x Half Chicken)',
+    addItem: 'Add Item',
+    recordOrder: 'Log in Kitchen',
+    recordedBy: 'Logged by',
+    calledBy: 'Caller',
+    viaPhone: 'Phone',
+    receivedBy: 'Received by',
+    claimOrder: 'Claim Order',
+    cookAcceptedBy: 'Cook',
+    readyBy: 'Ready by',
+    deliveredBy: 'Delivered by',
+    teamChat: 'Team Chat',
+    clientChat: 'Client Chat',
+    broadcastTitle: 'Broadcast Message',
+    broadcastPlaceholder: 'Type message for the team...',
+    sendToAll: 'Send Notice',
+    targetTeam: 'Whole Team',
+    targetCounter: 'Counter Only',
+    targetKitchen: 'Kitchen Only',
+    targetEveryone: 'All + Clients',
+    announcement: 'Owner Notice',
+    dismiss: 'Got it',
+    kitchenProfile: 'Cook Profile',
+    newOrderAlert: 'New order!',
+    newMsgAlert: 'New message!',
+    viewOrders: 'View Orders',
+    recentBroadcasts: 'Recent Notices',
+    noBroadcasts: 'No notices yet',
+    cookLabel: 'Cook',
+    selectOrTypeName: 'Pick or type name',
+    messagesNav: 'Notices',
   },
 } as const;
 
@@ -391,14 +461,14 @@ export function LangSwitchButton() {
   const { lang, setLang } = useLang();
   return (
     <div
-      className="inline-flex items-center p-0.5 rounded-xl bg-[#08080A] border border-white/15 shrink-0"
+      className="inline-flex items-center p-0.5 rounded-lg sm:rounded-xl bg-[#08080A] border border-white/15 shrink-0"
       role="group"
       aria-label="Language"
     >
       <button
         type="button"
         onClick={() => setLang('pt')}
-        className={`h-8 px-2 rounded-lg text-[11px] font-bold flex items-center gap-1 whitespace-nowrap transition-colors ${
+        className={`h-7 px-1.5 sm:h-8 sm:px-2 rounded-md sm:rounded-lg text-[10px] sm:text-[11px] font-bold flex items-center gap-0.5 sm:gap-1 whitespace-nowrap transition-colors ${
           lang === 'pt' ? 'bg-[#FF5500] text-white' : 'text-white/60 hover:text-white'
         }`}
       >
@@ -408,7 +478,7 @@ export function LangSwitchButton() {
       <button
         type="button"
         onClick={() => setLang('en')}
-        className={`h-8 px-2 rounded-lg text-[11px] font-bold flex items-center gap-1 whitespace-nowrap transition-colors ${
+        className={`h-7 px-1.5 sm:h-8 sm:px-2 rounded-md sm:rounded-lg text-[10px] sm:text-[11px] font-bold flex items-center gap-0.5 sm:gap-1 whitespace-nowrap transition-colors ${
           lang === 'en' ? 'bg-[#0EA5E9] text-white' : 'text-white/60 hover:text-white'
         }`}
       >

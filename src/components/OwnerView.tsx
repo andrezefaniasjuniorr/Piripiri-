@@ -25,6 +25,10 @@ import {
   RotateCcw,
   UserCheck,
   MessageSquareText,
+  Megaphone,
+  PhoneCall,
+  ChefHat,
+  Send,
 } from 'lucide-react';
 import {
   addDoc,
@@ -42,6 +46,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  sendBroadcastMessage,
   setDoc,
   setMorningChickens,
   updateDoc,
@@ -53,6 +58,8 @@ import { getFoodSlotOrder, getProductSection } from '../lib/chickenRules';
 import { compressAndUploadImage } from '../lib/media';
 import {
   AuditLog,
+  BroadcastMessage,
+  BroadcastTarget,
   Category,
   ChickenCut,
   ChickenStock,
@@ -108,11 +115,27 @@ export function OwnerView({
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [dailyCloses, setDailyCloses] = useState<DailyClose[]>([]);
   const [nameRequests, setNameRequests] = useState<NameChangeRequest[]>([]);
+  const [broadcasts, setBroadcasts] = useState<BroadcastMessage[]>([]);
+  const [broadcastModalOpen, setBroadcastModalOpen] = useState(false);
+  const [broadcastTarget, setBroadcastTarget] = useState<BroadcastTarget>('equipa');
+  const [broadcastText, setBroadcastText] = useState('');
+  const [broadcastSending, setBroadcastSending] = useState(false);
+  const [reconnectTick, setReconnectTick] = useState(0);
   const [chatByOrder, setChatByOrder] = useState<
-    Record<string, { count: number; lastText: string; lastFrom: string }>
+    Record<
+      string,
+      {
+        clientCount: number;
+        clientLastText: string;
+        teamCount: number;
+        teamLastText: string;
+        teamLastSender: string;
+      }
+    >
   >({});
   const [resetModalOpen, setResetModalOpen] = useState(false);
   const [chatOrder, setChatOrder] = useState<Order | null>(null);
+  const [chatInitialChannel, setChatInitialChannel] = useState<'cliente' | 'equipa'>('equipa');
 
   // Chicken morning stock form
   const [morningChickensInput, setMorningChickensInput] = useState(
@@ -170,6 +193,20 @@ export function OwnerView({
   }, [chickenStock.peitosLeft, chickenStock.coxasLeft]);
 
   useEffect(() => {
+    const bump = () => {
+      if (document.visibilityState === 'visible') {
+        setReconnectTick((x) => x + 1);
+      }
+    };
+    window.addEventListener('online', bump);
+    document.addEventListener('visibilitychange', bump);
+    return () => {
+      window.removeEventListener('online', bump);
+      document.removeEventListener('visibilitychange', bump);
+    };
+  }, []);
+
+  useEffect(() => {
     const unsubOrders = onSnapshot(
       query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(250)),
       (snap) => {
@@ -208,20 +245,41 @@ export function OwnerView({
       }
     );
 
+    const unsubBroadcasts = onSnapshot(
+      query(collection(db, 'broadcasts'), orderBy('createdAt', 'desc'), limit(20)),
+      (snap) => {
+        setBroadcasts(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BroadcastMessage, 'id'>) }))
+        );
+      }
+    );
+
     const unsubChats = onSnapshot(collection(db, 'chats'), (snap) => {
-      const map: Record<string, { count: number; lastText: string; lastFrom: string }> = {};
+      const map: Record<
+        string,
+        {
+          clientCount: number;
+          clientLastText: string;
+          teamCount: number;
+          teamLastText: string;
+          teamLastSender: string;
+        }
+      > = {};
       snap.docs.forEach((d) => {
         const data = d.data() as {
           orderId?: string;
           messages?: Array<{ text: string; from: string }>;
+          teamMessages?: Array<{ text: string; from: string; senderName?: string }>;
         };
-        const msgs = data.messages || [];
-        if (msgs.length > 0) {
-          const last = msgs[msgs.length - 1];
+        const cMsgs = data.messages || [];
+        const tMsgs = data.teamMessages || [];
+        if (cMsgs.length > 0 || tMsgs.length > 0) {
           map[data.orderId || d.id] = {
-            count: msgs.length,
-            lastText: last.text,
-            lastFrom: last.from,
+            clientCount: cMsgs.length,
+            clientLastText: cMsgs.length > 0 ? cMsgs[cMsgs.length - 1].text : '',
+            teamCount: tMsgs.length,
+            teamLastText: tMsgs.length > 0 ? tMsgs[tMsgs.length - 1].text : '',
+            teamLastSender: tMsgs.length > 0 ? tMsgs[tMsgs.length - 1].senderName || '' : '',
           };
         }
       });
@@ -234,9 +292,10 @@ export function OwnerView({
       unsubLogs();
       unsubCloses();
       unsubNameReqs();
+      unsubBroadcasts();
       unsubChats();
     };
-  }, []);
+  }, [reconnectTick]);
 
   const foodProducts = useMemo(
     () =>
@@ -639,22 +698,47 @@ export function OwnerView({
 
   const totalPiecesLeft = chickenStock.peitosLeft + chickenStock.coxasLeft;
 
+  const handleSendBroadcast = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!broadcastText.trim() || broadcastSending) return;
+    setBroadcastSending(true);
+    try {
+      await sendBroadcastMessage(broadcastTarget, broadcastText, currentUser);
+      setBroadcastText('');
+      setBroadcastModalOpen(false);
+    } finally {
+      setBroadcastSending(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#08080A] text-[#F5F5F0]">
-      <header className="sticky top-0 z-30 h-14 bg-[#121318]/95 backdrop-blur-md border-b border-white/10 px-4">
-        <div className="max-w-7xl mx-auto h-full flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
+      <header className="sticky top-0 z-30 bg-[#121318]/95 backdrop-blur-md border-b border-white/10 px-2 sm:px-4 py-1.5 sm:py-0 sm:h-14">
+        <div className="max-w-7xl mx-auto h-full flex items-center justify-between gap-1.5 sm:gap-3">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 shrink">
             <BrandLogo logoUrl={settings.logoUrl} name={settings.restaurantName} size="sm" />
-            <span className="font-display font-bold text-white truncate">
+            <span className="font-display font-bold text-sm sm:text-base text-white truncate hidden sm:inline">
               {t('owner')} · {settings.restaurantName}
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setBroadcastModalOpen(true)}
+              title={t('broadcastTitle')}
+              aria-label={t('broadcastTitle')}
+              className="min-h-[34px] min-w-[34px] sm:min-h-[38px] px-2 sm:px-3 rounded-lg sm:rounded-xl bg-[#F4C462] hover:bg-[#E5B552] text-[#08080A] text-xs font-extrabold flex items-center justify-center gap-1.5 shrink-0"
+            >
+              <Megaphone className="w-4 h-4 shrink-0" />
+              <span className="hidden md:inline">{t('broadcastTitle')}</span>
+            </button>
             <LangSwitchButton />
             <button
               onClick={onLogout}
-              className="min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-white/80 flex items-center gap-1.5 shrink-0"
+              title={t('logout')}
+              aria-label={t('logout')}
+              className="min-h-[34px] min-w-[34px] sm:min-h-[38px] px-2 sm:px-3 rounded-lg sm:rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-white/80 flex items-center justify-center gap-1.5 shrink-0"
             >
               <LogOut className="w-4 h-4 text-[#F4C462]" />
               <span className="hidden sm:inline">{t('logout')}</span>
@@ -663,22 +747,23 @@ export function OwnerView({
         </div>
       </header>
 
-      <div className="bg-[#0D0E12] border-b border-white/10 px-4">
-        <div className="max-w-7xl mx-auto flex items-center gap-1.5 py-2 overflow-x-auto no-scrollbar">
+      {/* Responsive Nav: 4x2 grid on phones so ALL 8 icons are visible without scrolling, single bar on desktop */}
+      <div className="bg-[#0D0E12] border-b border-white/10 px-2 sm:px-4">
+        <div className="max-w-7xl mx-auto grid grid-cols-4 sm:flex items-center gap-1 sm:gap-1.5 py-2">
           {navItems.map(({ key, label, Icon, badge }) => (
             <button
               key={key}
               onClick={() => setTab(key)}
-              className={`min-h-[42px] px-3.5 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+              className={`relative min-h-[46px] sm:min-h-[42px] px-1.5 sm:px-3.5 rounded-xl text-[10px] sm:text-xs font-bold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-2 whitespace-nowrap transition-colors ${
                 tab === key
                   ? 'bg-[#FF5500] text-white'
                   : 'bg-[#121318] text-white/70 hover:text-white border border-white/5'
               }`}
             >
-              <Icon className="w-4 h-4" />
-              {label}
+              <Icon className="w-4 h-4 shrink-0" />
+              <span className="truncate max-w-full">{label}</span>
               {badge !== undefined && badge > 0 && (
-                <span className="px-1.5 py-0.5 rounded-md bg-red-600 text-white font-mono-num text-[11px]">
+                <span className="sm:static absolute top-0.5 right-1 px-1 sm:px-1.5 py-0.5 rounded-md bg-red-600 text-white font-mono-num text-[9px] sm:text-[11px] leading-tight">
                   {badge}
                 </span>
               )}
@@ -701,6 +786,7 @@ export function OwnerView({
       {tab === 'cozinha' && (
         <KitchenView
           settings={settings}
+          products={products}
           currentUser={currentUser}
           onLogout={onLogout}
           embeddedInOwner
@@ -1266,13 +1352,7 @@ export function OwnerView({
                         <span className="font-mono-num">{formatTime(order.createdAt)}</span>
                         <span>·</span>
                         <span>
-                          {order.createdByRole === 'cliente' ? (
-                            t('online')
-                          ) : (
-                            <span className="text-[#0EA5E9] font-semibold">
-                              {t('cashierLabel')}: {order.createdBy || t('counter')}
-                            </span>
-                          )}
+                          {order.createdByRole === 'cliente' ? t('online') : t('counter')}
                         </span>
                         <span>·</span>
                         <span>{order.paymentMethod}</span>
@@ -1280,6 +1360,43 @@ export function OwnerView({
                         <span className="uppercase font-semibold text-[#0EA5E9]">
                           {order.status.replace('_', ' ')}
                         </span>
+                      </div>
+
+                      {/* Full Staff Attribution Badges */}
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                        {order.isPhoneOrder && (
+                          <span className="px-2 py-0.5 rounded-lg bg-[#0EA5E9]/20 border border-[#0EA5E9]/40 text-[#0EA5E9] flex items-center gap-1">
+                            <PhoneCall className="w-3 h-3" />
+                            {t('calledBy')}: {order.createdBy}
+                            {order.recordedByKitchenName ? ` · ${t('recordedBy')}: ${order.recordedByKitchenName}` : ''}
+                          </span>
+                        )}
+                        {!order.isPhoneOrder && order.createdByRole !== 'cliente' && order.createdBy && (
+                          <span className="px-2 py-0.5 rounded-lg bg-[#0EA5E9]/15 text-[#0EA5E9]">
+                            {t('cashierLabel')}: {order.createdBy}
+                          </span>
+                        )}
+                        {order.createdByRole === 'cliente' && order.receivedBy && (
+                          <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-300">
+                            {t('receivedBy')}: {order.receivedBy}
+                          </span>
+                        )}
+                        {order.kitchenAcceptedBy && (
+                          <span className="px-2 py-0.5 rounded-lg bg-[#F4C462]/15 text-[#F4C462] flex items-center gap-1">
+                            <ChefHat className="w-3 h-3" />
+                            {t('cookAcceptedBy')}: {order.kitchenAcceptedBy}
+                          </span>
+                        )}
+                        {order.kitchenReadyBy && (
+                          <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-300">
+                            {t('readyBy')}: {order.kitchenReadyBy}
+                          </span>
+                        )}
+                        {order.deliveredBy && (
+                          <span className="px-2 py-0.5 rounded-lg bg-white/10 text-white/80">
+                            {t('deliveredBy')}: {order.deliveredBy}
+                          </span>
+                        )}
                       </div>
 
                       <div className="text-xs text-white/80 space-y-0.5">
@@ -1333,28 +1450,72 @@ export function OwnerView({
                         </p>
                       )}
 
-                      {chatByOrder[order.id]?.lastText && (
-                        <div className="rounded-xl bg-[#0EA5E9]/10 border border-[#0EA5E9]/25 px-3 py-1.5 flex items-center gap-2 text-xs text-white/80">
-                          <MessageCircle className="w-3.5 h-3.5 text-[#0EA5E9] shrink-0" />
-                          <span className="truncate">{chatByOrder[order.id].lastText}</span>
-                        </div>
+                      {chatByOrder[order.id]?.teamLastText && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setChatInitialChannel('equipa');
+                            setChatOrder(order);
+                          }}
+                          className="w-full text-left rounded-xl bg-[#FF5500]/12 border border-[#FF5500]/35 px-3 py-1.5 flex items-center gap-2 text-xs text-white/90"
+                        >
+                          <Users className="w-3.5 h-3.5 text-[#FF5500] shrink-0" />
+                          <span className="font-bold text-[#F4C462] shrink-0">
+                            {chatByOrder[order.id].teamLastSender}:
+                          </span>
+                          <span className="truncate">{chatByOrder[order.id].teamLastText}</span>
+                        </button>
                       )}
 
-                      <div className="flex items-center gap-2 pt-1">
+                      {chatByOrder[order.id]?.clientLastText && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setChatInitialChannel('cliente');
+                            setChatOrder(order);
+                          }}
+                          className="w-full text-left rounded-xl bg-[#0EA5E9]/10 border border-[#0EA5E9]/25 px-3 py-1.5 flex items-center gap-2 text-xs text-white/80"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5 text-[#0EA5E9] shrink-0" />
+                          <span className="truncate">{chatByOrder[order.id].clientLastText}</span>
+                        </button>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
                         {order.status !== 'cancelado' && (
                           <>
                             <button
-                              onClick={() => setChatOrder(order)}
-                              className="min-h-[40px] px-3 rounded-xl bg-[#0EA5E9]/15 text-[#0EA5E9] text-xs font-bold flex items-center gap-1.5"
+                              onClick={() => {
+                                setChatInitialChannel('equipa');
+                                setChatOrder(order);
+                              }}
+                              className="min-h-[40px] px-3 rounded-xl bg-[#FF5500]/15 text-[#FF5500] text-xs font-bold flex items-center gap-1.5"
                             >
-                              <MessageCircle className="w-4 h-4" />
+                              <Users className="w-4 h-4" />
                               <span>
-                                {t('chat')}
-                                {chatByOrder[order.id]?.count
-                                  ? ` (${chatByOrder[order.id].count})`
+                                {t('team')}
+                                {chatByOrder[order.id]?.teamCount
+                                  ? ` (${chatByOrder[order.id].teamCount})`
                                   : ''}
                               </span>
                             </button>
+                            {order.createdByRole === 'cliente' && (
+                              <button
+                                onClick={() => {
+                                  setChatInitialChannel('cliente');
+                                  setChatOrder(order);
+                                }}
+                                className="min-h-[40px] px-3 rounded-xl bg-[#0EA5E9]/15 text-[#0EA5E9] text-xs font-bold flex items-center gap-1.5"
+                              >
+                                <MessageCircle className="w-4 h-4" />
+                                <span>
+                                  {t('client')}
+                                  {chatByOrder[order.id]?.clientCount
+                                    ? ` (${chatByOrder[order.id].clientCount})`
+                                    : ''}
+                                </span>
+                              </button>
+                            )}
                             <button
                               onClick={() => setCancelOrderTarget(order)}
                               className="min-h-[40px] px-3 rounded-xl bg-red-500/10 text-red-400 text-xs font-bold ml-auto"
@@ -1567,7 +1728,8 @@ export function OwnerView({
                               <span className="text-[#F4C462]">{req.requestedName}</span>
                             </p>
                             <p className="text-[11px] text-white/50 truncate mt-0.5">
-                              {req.email} · {formatTime(req.createdAt)}
+                              {req.role === 'cozinha' ? t('kitchen') : t('counter')} · {req.email} ·{' '}
+                              {formatTime(req.createdAt)}
                             </p>
                             {req.reason && (
                               <p className="text-xs text-white/75 mt-1.5">“{req.reason}”</p>
@@ -1617,6 +1779,57 @@ export function OwnerView({
                               {t('reject')}
                             </button>
                           </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Recent Owner Broadcasts History */}
+              <div className="rounded-2xl bg-[#121318] border border-[#F4C462]/30 p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-display text-base font-bold text-white flex items-center gap-2">
+                    <Megaphone className="w-5 h-5 text-[#F4C462]" />
+                    {t('recentBroadcasts')}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setBroadcastModalOpen(true)}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-[#F4C462] hover:bg-[#E5B552] text-[#08080A] text-xs font-extrabold flex items-center gap-1.5"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    {t('sendToAll')}
+                  </button>
+                </div>
+                {broadcasts.length === 0 ? (
+                  <p className="text-xs text-white/45">{t('noBroadcasts')}</p>
+                ) : (
+                  <div className="space-y-2 max-h-56 overflow-y-auto">
+                    {broadcasts.map((b) => (
+                      <div
+                        key={b.id}
+                        className="rounded-xl bg-[#08080A] border border-white/10 p-3 text-xs space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold uppercase text-[#F4C462] text-[10px]">
+                            {b.target === 'todos'
+                              ? t('targetEveryone')
+                              : b.target === 'balcao'
+                                ? t('targetCounter')
+                                : b.target === 'cozinha'
+                                  ? t('targetKitchen')
+                                  : t('targetTeam')}
+                          </span>
+                          <span className="font-mono-num text-white/40">
+                            {formatTime(b.createdAt)}
+                          </span>
+                        </div>
+                        <p className="text-white font-semibold">{b.text}</p>
+                        {b.acknowledgedBy && b.acknowledgedBy.length > 0 && (
+                          <p className="text-[11px] text-emerald-400">
+                            ✓ {b.acknowledgedBy.join(', ')}
+                          </p>
                         )}
                       </div>
                     ))}
@@ -2151,12 +2364,84 @@ export function OwnerView({
 
       {chatOrder && (
         <ChatDrawer
-          key={chatOrder.id}
+          key={`${chatOrder.id}_${chatInitialChannel}`}
           order={chatOrder}
           currentUser={currentUser}
           roleView="dono"
+          initialChannel={chatInitialChannel}
           onClose={() => setChatOrder(null)}
         />
+      )}
+
+      {/* Owner Broadcast Modal */}
+      {broadcastModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <form
+            onSubmit={handleSendBroadcast}
+            className="w-full sm:max-w-md bg-[#121318] border border-[#F4C462]/40 rounded-t-3xl sm:rounded-3xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-[#F4C462] text-[#08080A] flex items-center justify-center">
+                  <Megaphone className="w-5 h-5" />
+                </div>
+                <h3 className="font-display text-base font-bold text-white">
+                  {t('broadcastTitle')}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBroadcastModalOpen(false)}
+                className="w-9 h-9 rounded-xl bg-white/5 hover:bg-white/10 text-white/60 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  { key: 'equipa', label: t('targetTeam') },
+                  { key: 'balcao', label: t('targetCounter') },
+                  { key: 'cozinha', label: t('targetKitchen') },
+                  { key: 'todos', label: t('targetEveryone') },
+                ] as Array<{ key: BroadcastTarget; label: string }>
+              ).map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setBroadcastTarget(opt.key)}
+                  className={`min-h-[42px] px-2.5 rounded-xl text-xs font-bold border transition-colors ${
+                    broadcastTarget === opt.key
+                      ? 'bg-[#FF5500] border-[#FF5500] text-white'
+                      : 'bg-[#08080A] border-white/10 text-white/70'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <textarea
+              rows={3}
+              required
+              autoFocus
+              value={broadcastText}
+              onChange={(e) => setBroadcastText(e.target.value)}
+              placeholder={t('broadcastPlaceholder')}
+              className="w-full px-3.5 py-3 rounded-xl bg-[#08080A] border border-white/15 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#F4C462] resize-none"
+            />
+
+            <button
+              type="submit"
+              disabled={!broadcastText.trim() || broadcastSending}
+              className="w-full min-h-[48px] rounded-2xl bg-[#F4C462] hover:bg-[#E5B552] disabled:opacity-40 text-[#08080A] font-display font-extrabold text-sm flex items-center justify-center gap-2"
+            >
+              <Send className="w-4 h-4" />
+              {broadcastSending ? t('sending') : t('sendToAll')}
+            </button>
+          </form>
+        </div>
       )}
 
       <ResetDataModal
